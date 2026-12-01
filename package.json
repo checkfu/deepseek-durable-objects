@@ -1,0 +1,61 @@
+{
+  "name": "deepseek-durable-objects",
+  "version": "0.0.1",
+  "description": "DeepSeek agent sessions for SQLite-backed Cloudflare Durable Objects.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/checkfu/deepseek-durable-objects.git"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/DeepSeek.d.ts",
+      "import": "./dist/DeepSeek.js"
+    },
+    "./transport": {
+      "types": "./dist/WorkerdTransport.d.ts",
+      "import": "./dist/WorkerdTransport.js"
+    },
+    "./workerd": {
+      "types": "./dist/WorkerdBuild.d.ts",
+      "import": "./dist/WorkerdBuild.js"
+    }
+  },
+  "scripts": {
+    "build": "bun scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --pool=threads --no-allowOnly",
+    "verify": "bun run build && bun run typecheck && bun run test"
+  },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.0.5-alpha.1",
+    "@deepseek-ai/dsh-agent": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-agent-loop": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-llm": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-llm-deepseek": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-session": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-session-persistence": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-session-projection": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-system-prompt": "0.2.1-alpha.2",
+    "@deepseek-ai/dsh-tools": "0.2.1-alpha.2",
+    "effect": "4.1.7",
+    "eventsource-parser": "3.1.1"
+  },
+  "devDependencies": {
+    "@alchemy.run/cloudflare-runtime": "https://pkg.alchemy.run/@alchemy.run/cloudflare-runtime/-/cbd8cd35b9e50ad07d3af4a8f666da46e05f95659a5f580b62ec46a0dcde67ba.tgz",
+    "@types/node": "26.6.6",
+    "miniflare": "5.20261117.0-beta",
+    "rolldown": "1.2.16",
+    "typescript": "7.0.2",
+    "vitest": "5.1.1"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "bun@1.4.2"
+}

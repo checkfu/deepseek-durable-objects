@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { text } from "node:stream/consumers";
+import { openDeepSeekSession } from "deepseek-durable-objects";
+import type { DeepSeekStorage, DeepSeekTurn } from "deepseek-durable-objects";
+import { expect, it } from "vitest";
+import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
+
+it("runs without a Checkfu host and restores the native conversation in a new runtime", async () => {
+  const requests: Array<string> = [];
+  const provider = createServer((request, response) => {
+    void text(request).then(
+      (body) => {
+        requests.push(body);
+        const reply = requests.length === 1 ? "The marker is violet." : "Violet is still saved.";
+        const stream = scriptedMessage(requests.length, { text: reply });
+        response.writeHead(stream.status, Object.fromEntries(stream.headers));
+        return stream.text().then((body) => response.end(body));
+      },
+      (error: unknown) =>
+        response.destroy(
+          error instanceof Error ? error : new Error("Unreadable request.", { cause: error }),
+        ),
+    );
+  });
+  try {
+    provider.listen(0, "127.0.0.1");
+    await once(provider, "listening");
+    const address = provider.address();
+    assert.ok(address && typeof address !== "string");
+    const rows = new Map<string, unknown>();
+    const storage: DeepSeekStorage = {
+      kv: {
+        get: <Value>(key: string) => rows.get(key) as Value | undefined,
+        put: (key, value) => {
+          rows.set(key, structuredClone(value));
+        },
+      },
+      list: async () => new Map(),
+      sync: async () => {},
+      transactionSync: (transaction) => transaction(),
+      setAlarm: async () => {},
+    };
+    const first: DeepSeekTurn = {
+      operationId: "first",
+      provider: "deepseek",
+      modelId: "deepseek-flash",
+      system: null,
+      text: "Remember violet.",
+      unpublishedOperationIds: [],
+    };
+    const reopen = () =>
+      openDeepSeekSession({
+        storage,
+        sessionId: "external-host",
+        first,
+        apiKey: "fixture",
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        tools: {
+          list: async () => [],
+          call: async () => {
+            throw Error("Unexpected tool call.");
+          },
+        },
+      });
+    const signal = AbortSignal.timeout(10_000);
+    const driver = await reopen();
+    await driver.submit(first, signal);
+    const result = await driver.settle(first, signal);
+    expect(result).toMatchObject({ kind: "finished", text: "The marker is violet." });
+    const restarted = await reopen();
+    expect(await restarted.settle(first, signal)).toEqual(result);
+    const followup = { ...first, operationId: "second", text: "What is the marker?" };
+    await restarted.submit(followup, signal);
+    expect(await restarted.settle(followup, signal)).toMatchObject({
+      kind: "finished",
+      text: "Violet is still saved.",
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("Remember violet.");
+    expect(requests[1]).toContain("The marker is violet.");
+  } finally {
+    provider.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      provider.close((error) => (error === undefined ? resolve() : reject(error)));
+    });
+  }
+});
