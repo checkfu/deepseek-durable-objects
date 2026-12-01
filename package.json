@@ -2,7 +2,7 @@
   "name": "deepseek-durable-objects",
   "version": "0.0.1",
   "description": "DeepSeek agent sessions for SQLite-backed Cloudflare Durable Objects.",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/checkfu/deepseek-durable-objects.git"
