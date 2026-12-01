@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deepSeekWorkerdBuild } from "deepseek-durable-objects/workerd";
+import { deepSeekWorkerdBuild } from "@checkfu/deepseek-durable-objects/workerd";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { rolldown } from "rolldown";
 import { expect, it } from "vitest";

@@ -1,5 +1,5 @@
 {
-  "name": "deepseek-durable-objects",
+  "name": "@checkfu/deepseek-durable-objects",
   "version": "0.0.1",
   "description": "DeepSeek agent sessions for SQLite-backed Cloudflare Durable Objects.",
   "license": "MIT",

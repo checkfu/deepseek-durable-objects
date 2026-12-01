@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { text } from "node:stream/consumers";
-import { openDeepSeekSession } from "deepseek-durable-objects";
-import type { DeepSeekStorage, DeepSeekTurn } from "deepseek-durable-objects";
+import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects";
+import type { DeepSeekStorage, DeepSeekTurn } from "@checkfu/deepseek-durable-objects";
 import { expect, it } from "vitest";
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
 
