@@ -12,7 +12,7 @@ npm install @checkfu/deepseek-durable-objects
 
 Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects`. Construct one runtime per Durable Object. Pass the object's SQLite storage, a stable session ID, the initial model configuration, and a tool host. Keep the provider and model pinned for that runtime.
 
-Call `submit`, `settle`, and `abort` from the host's turn lifecycle. Use the same operation ID when recovering or resuming a turn. Drive recovery from the Durable Object alarm. The host supplies credentials and decides which tools can run, how to publish replies, and how to record usage. Use `withDeepSeekDispatch` from `@checkfu/deepseek-durable-objects/transport` to intercept a model dispatch for accounting.
+Call `submit`, `settle`, and `abort` from the host's turn lifecycle. Use the same operation ID when recovering or resuming a turn. Drive recovery from the Durable Object alarm. The host supplies credentials and decides which tools can run, how to publish replies, and how to record usage. Use `withDeepSeekDispatch` from `@checkfu/deepseek-durable-objects/transport` to account for a model dispatch and, optionally, supply the host’s fetch implementation. This lets a host broker inference without handing credentials to the runtime.
 
 Add `deepSeekWorkerdBuild` from `@checkfu/deepseek-durable-objects/workerd` to the Worker bundler using Cloudflare's Node compatibility. With Alchemy, load the plugin in the Worker source provider so the build sidecar can resolve it. The [standalone Worker fixture](test/fixtures/worker.mjs) shows the storage and tool interfaces in use.
 

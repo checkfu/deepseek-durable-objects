@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects";
+import { withDeepSeekDispatch } from "@checkfu/deepseek-durable-objects/transport";
 
 const turn = {
   operationId: "turn:1",
@@ -21,6 +22,27 @@ export class Session extends DurableObject {
       first: turn,
       apiKey: "fixture",
       baseUrl: "https://provider.invalid",
+      recordRequests: () => async function* (chunks) {
+        const iterator = chunks[Symbol.asyncIterator]();
+        try {
+          for (;;) {
+            const next = await withDeepSeekDispatch(
+              turn.provider,
+              (send) => send(),
+              () => iterator.next(),
+              (input, init) => {
+                const outgoing = new Request(input, init);
+                outgoing.headers.set("x-dispatched-by", "host");
+                return fetch(outgoing);
+              },
+            );
+            if (next.done) return;
+            yield next.value;
+          }
+        } finally {
+          await iterator.return?.();
+        }
+      },
       tools: {
         list: async () => [
           {

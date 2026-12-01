@@ -10,13 +10,15 @@ export type DeepSeekDispatch = (
 const modelDispatch = new AsyncLocalStorage<{
   readonly provider: string;
   readonly dispatch: DeepSeekDispatch;
+  readonly fetchUpstream: typeof globalThis.fetch;
 }>();
 
 export const withDeepSeekDispatch = <Value>(
   provider: string,
   dispatch: DeepSeekDispatch,
   read: () => Value,
-): Value => modelDispatch.run({ provider, dispatch }, read);
+  fetchUpstream: typeof globalThis.fetch = globalThis.fetch,
+): Value => modelDispatch.run({ provider, dispatch, fetchUpstream }, read);
 
 /** The bundled LLM package reads its version through Node's createRequire. */
 export const createRequire = () => (specifier: string) => {
@@ -28,8 +30,11 @@ export const createRequire = () => (specifier: string) => {
 
 /** Preserve the provider's redirect refusal on Workers, which rejects redirect: "error". */
 export const fetch: typeof globalThis.fetch = async (input, init) => {
-  const send = async (options: RequestInit | undefined) => {
-    const response = await globalThis.fetch(input, { ...options, redirect: "manual" });
+  const send = async (
+    options: RequestInit | undefined,
+    fetchUpstream: typeof globalThis.fetch = globalThis.fetch,
+  ) => {
+    const response = await fetchUpstream(input, { ...options, redirect: "manual" });
     if (
       response.redirected ||
       response.type === "opaqueredirect" ||
@@ -53,7 +58,7 @@ export const fetch: typeof globalThis.fetch = async (input, init) => {
   const openRouter = requestScope.provider === "openrouter";
   const options = openRouter ? openRouterMessagesInit(init ?? {}) : init;
   return requestScope.dispatch(async () => {
-    const response = await send(options);
+    const response = await send(options, requestScope.fetchUpstream);
     return openRouter ? openRouterMessagesResponse(response) : response;
   }, init?.signal ?? request?.signal);
 };

@@ -2,7 +2,7 @@ import manifest from "@deepseek-ai/dsh-llm/package.json" with { type: "json" };
 import { openRouterMessagesInit, openRouterMessagesResponse } from "./OpenRouterMessages.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 const modelDispatch = new AsyncLocalStorage();
-export const withDeepSeekDispatch = (provider, dispatch, read) => modelDispatch.run({ provider, dispatch }, read);
+export const withDeepSeekDispatch = (provider, dispatch, read, fetchUpstream = globalThis.fetch) => modelDispatch.run({ provider, dispatch, fetchUpstream }, read);
 /** The bundled LLM package reads its version through Node's createRequire. */
 export const createRequire = () => (specifier) => {
     if (specifier !== "../package.json") {
@@ -12,8 +12,8 @@ export const createRequire = () => (specifier) => {
 };
 /** Preserve the provider's redirect refusal on Workers, which rejects redirect: "error". */
 export const fetch = async (input, init) => {
-    const send = async (options) => {
-        const response = await globalThis.fetch(input, { ...options, redirect: "manual" });
+    const send = async (options, fetchUpstream = globalThis.fetch) => {
+        const response = await fetchUpstream(input, { ...options, redirect: "manual" });
         if (response.redirected ||
             response.type === "opaqueredirect" ||
             (response.status >= 300 && response.status < 400)) {
@@ -35,7 +35,7 @@ export const fetch = async (input, init) => {
     const openRouter = requestScope.provider === "openrouter";
     const options = openRouter ? openRouterMessagesInit(init ?? {}) : init;
     return requestScope.dispatch(async () => {
-        const response = await send(options);
+        const response = await send(options, requestScope.fetchUpstream);
         return openRouter ? openRouterMessagesResponse(response) : response;
     }, init?.signal ?? request?.signal);
 };

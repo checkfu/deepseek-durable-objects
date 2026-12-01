@@ -37,6 +37,7 @@ it("resumes a parked tool in the same SQLite Durable Object after Workerd restar
           resourcePersistencePath: join(output, "storage"),
           outboundService: async (request) => {
             expect(request.url).toBe("https://provider.invalid/v1/messages");
+            expect(request.headers.get("x-dispatched-by")).toBe("host");
             requests.push(await request.text());
             return scriptedMessage(
               requests.length,
