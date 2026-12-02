@@ -9,62 +9,108 @@ import { rolldown } from "rolldown";
 import { expect, it } from "vitest";
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
 
-it("resumes a parked tool in the same SQLite Durable Object after Workerd restarts", async () => {
-  const compatibilityDate = "2026-11-17";
-  const compatibilityFlags = ["nodejs_compat"];
-  const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
-  const script = join(output, "worker.mjs");
-  const requests: Array<string> = [];
-  let worker: Miniflare | undefined;
-  try {
-    const bundle = await rolldown({
-      input: fileURLToPath(new URL("./fixtures/worker.mjs", import.meta.url)),
-      plugins: [deepSeekWorkerdBuild, cloudflare({ compatibilityDate, compatibilityFlags })],
-    });
+const refusals = [
+  { name: "text refusal", answer: { text: "Unreviewed provider text.", refusal: "complete" } },
+  { name: "tool refusal", answer: { tool: "confirm", refusal: "complete" } },
+  { name: "incomplete refusal", answer: { text: "Unreviewed provider text.", refusal: "incomplete" } },
+] as const;
+const refused = {
+  kind: "refused",
+  text: "The model refused to complete the request.",
+  usage: {
+    input_tokens: 23,
+    output_tokens: 7,
+    cache_read_input_tokens: 3,
+    cache_creation_input_tokens: 0,
+  },
+};
+
+it.each([
+  { name: "parked tool", answer: { tool: "confirm", refusal: undefined } },
+  ...refusals,
+] as const)(
+  "preserves the $name outcome through a SQLite Durable Object restart",
+  async ({ answer }) => {
+    const compatibilityDate = "2026-11-17";
+    const compatibilityFlags = ["nodejs_compat"];
+    const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
+    const script = join(output, "worker.mjs");
+    const requests: Array<string> = [];
+    let worker: Miniflare | undefined;
     try {
-      await bundle.write({ file: script, format: "esm" });
+      const bundle = await rolldown({
+        input: fileURLToPath(new URL("./fixtures/worker.mjs", import.meta.url)),
+        plugins: [deepSeekWorkerdBuild, cloudflare({ compatibilityDate, compatibilityFlags })],
+      });
+      try {
+        await bundle.write({ file: script, format: "esm" });
+      } finally {
+        await bundle.close();
+      }
+      const open = () =>
+        new Miniflare(
+          convertV4MiniflareOptions({
+            modulesRoot: output,
+            modules: [{ type: "ESModule", path: script }],
+            compatibilityDate,
+            compatibilityFlags,
+            durableObjects: { SESSION: { className: "Session", useSQLite: true } },
+            resourcePersistencePath: join(output, "storage"),
+            outboundService: async (request) => {
+              expect(request.url).toBe("https://provider.invalid/v1/messages");
+              expect(request.headers.get("x-dispatched-by")).toBe("host");
+              requests.push(await request.text());
+              return scriptedMessage(
+                requests.length,
+                requests.length === 1 ? answer : { text: "Continuation received." },
+              );
+            },
+          }),
+        );
+      const parked = answer.refusal === undefined;
+      const expected = parked
+        ? {
+            kind: "paused",
+            calls: [{ tool: "confirm" }],
+            usage: {
+              input_tokens: 19,
+              output_tokens: 7,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
+          }
+        : answer.refusal === "complete" ? refused : { kind: "failed" };
+      worker = open();
+      const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
+      const initial = await start.json();
+      expect(initial).toEqual(expected);
+      expect(requests).toHaveLength(1);
+
+      await worker.dispose();
+      worker = open();
+      const recovered = await worker.dispatchFetch("http://example.test/");
+      expect(await recovered.json()).toEqual(initial);
+      expect(requests).toHaveLength(1);
+
+      const route = parked ? "answer" : "followup";
+      const resumed = await worker.dispatchFetch(`http://example.test/${route}`, { method: "POST" });
+      expect(await resumed.json()).toMatchObject({
+        kind: "finished",
+        text: "Continuation received.",
+      });
+      expect(requests).toHaveLength(2);
+      if (parked) {
+        expect(requests[1]).toContain("confirmed by the caller");
+      } else {
+        expect(requests[1]).toContain("Ask for confirmation first.");
+        expect(requests[1]).not.toContain("Unreviewed provider text.");
+        expect(requests[1]).not.toContain("Untrusted provider explanation.");
+        expect(requests[1]).not.toContain("toolu_confirmation");
+      }
     } finally {
-      await bundle.close();
+      await worker?.dispose();
+      await rm(output, { recursive: true, force: true });
     }
-    const open = () =>
-      new Miniflare(
-        convertV4MiniflareOptions({
-          modulesRoot: output,
-          modules: [{ type: "ESModule", path: script }],
-          compatibilityDate,
-          compatibilityFlags,
-          durableObjects: { SESSION: { className: "Session", useSQLite: true } },
-          resourcePersistencePath: join(output, "storage"),
-          outboundService: async (request) => {
-            expect(request.url).toBe("https://provider.invalid/v1/messages");
-            expect(request.headers.get("x-dispatched-by")).toBe("host");
-            requests.push(await request.text());
-            return scriptedMessage(
-              requests.length,
-              requests.length === 1 ? { tool: "confirm" } : { text: "Confirmation received." },
-            );
-          },
-        }),
-      );
-    const parked = { kind: "paused", calls: [{ tool: "confirm" }] };
-    worker = open();
-    const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
-    expect(await start.json()).toMatchObject(parked);
-    expect(requests).toHaveLength(1);
-    await worker.dispose();
-    worker = open();
-    const recovered = await worker.dispatchFetch("http://example.test/");
-    expect(await recovered.json()).toMatchObject(parked);
-    expect(requests).toHaveLength(1);
-    const resumed = await worker.dispatchFetch("http://example.test/answer", { method: "POST" });
-    expect(await resumed.json()).toMatchObject({
-      kind: "finished",
-      text: "Confirmation received.",
-    });
-    expect(requests).toHaveLength(2);
-    expect(requests[1]).toContain("confirmed by the caller");
-  } finally {
-    await worker?.dispose();
-    await rm(output, { recursive: true, force: true });
-  }
-}, 30_000);
+  },
+  30_000,
+);
