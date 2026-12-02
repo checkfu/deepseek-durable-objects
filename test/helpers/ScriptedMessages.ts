@@ -1,6 +1,9 @@
-type Answer = { text: string } | { tool: string };
+type Answer = ({ text: string } | { tool: string }) & {
+  refusal?: "complete" | "incomplete" | undefined;
+};
 
 export const scriptedMessage = (request: number, answer: Answer): Response => {
+  const { refusal } = answer;
   const frames = [
     {
       type: "message_start",
@@ -34,11 +37,32 @@ export const scriptedMessage = (request: number, answer: Answer): Response => {
     { type: "content_block_stop", index: 0 },
     {
       type: "message_delta",
-      delta: { stop_reason: "tool" in answer ? "tool_use" : "end_turn" },
-      usage: { output_tokens: 7 },
+      delta:
+        refusal === undefined
+          ? { stop_reason: "tool" in answer ? "tool_use" : "end_turn" }
+          : {
+              stop_reason: "refusal",
+              stop_details: {
+                type: "refusal",
+                category: null,
+                explanation: "Untrusted provider explanation.",
+              },
+            },
+      usage:
+        refusal === undefined
+          ? { output_tokens: 7 }
+          : {
+              input_tokens: 23,
+              output_tokens: 7,
+              cache_read_input_tokens: 3,
+              cache_creation_input_tokens: 0,
+            },
     },
     { type: "message_stop" },
   ];
+  if (refusal === "incomplete") {
+    frames.pop();
+  }
   return new Response(
     frames.map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(""),
     { headers: { "content-type": "text/event-stream" } },

@@ -14,6 +14,8 @@ Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects`. Construct
 
 Call `submit`, `settle`, and `abort` from the host's turn lifecycle. Use the same operation ID when recovering or resuming a turn. Drive recovery from the Durable Object alarm. The host supplies credentials and decides which tools can run, how to publish replies, and how to record usage. Use `withDeepSeekDispatch` from `@checkfu/deepseek-durable-objects/transport` to account for a model dispatch and, optionally, supply the host’s fetch implementation. This lets a host broker inference without handing credentials to the runtime.
 
+A settled `refused` outcome contains a safe display message and the final token usage. Preview text is provisional. Replace it with the settled message when the provider refuses a response.
+
 Add `deepSeekWorkerdBuild` from `@checkfu/deepseek-durable-objects/workerd` to the Worker bundler using Cloudflare's Node compatibility. With Alchemy, load the plugin in the Worker source provider so the build sidecar can resolve it. The [standalone Worker fixture](test/fixtures/worker.mjs) shows the storage and tool interfaces in use.
 
 ## Develop

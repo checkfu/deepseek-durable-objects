@@ -58,13 +58,17 @@ export class Session extends DurableObject {
       },
     });
     const runtime = await this.#runtime;
+    const path = new URL(request.url).pathname;
+    const input = path === "/followup"
+      ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
+      : turn;
     if (request.method === "POST") {
-      if (new URL(request.url).pathname === "/answer") {
+      if (path === "/answer") {
         storage.kv.put("confirmed", true);
       }
-      await runtime.submit(turn, request.signal);
+      await runtime.submit(input, request.signal);
     }
-    return Response.json(await runtime.settle(turn, request.signal));
+    return Response.json(await runtime.settle(input, request.signal));
   }
 
   async alarm() {}

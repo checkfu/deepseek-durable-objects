@@ -50,6 +50,10 @@ export type DeepSeekTurnOutcome<Action> = {
     readonly outputLimited: boolean;
     readonly usage: Usage;
 } | {
+    readonly kind: "refused";
+    readonly text: string;
+    readonly usage: Usage;
+} | {
     readonly kind: "paused";
     readonly calls: ReadonlyArray<Action>;
     readonly usage: Usage;

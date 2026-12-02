@@ -8,7 +8,7 @@ import LlmRuntime, {
   createUserMessage,
   freezeMessage,
 } from "@deepseek-ai/dsh-llm";
-import type { StreamChunk, UserMessage } from "@deepseek-ai/dsh-llm";
+import type { StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
 import {
   DeepSeekAdapter,
   DeepSeekFileStore,
@@ -19,6 +19,7 @@ import SessionStore, { SessionId } from "@deepseek-ai/dsh-session";
 import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import SessionProjection from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
+import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
 import * as Schema from "effect/Schema";
 import { latestSegment, omitUnpublishedTurns, operationStart, segmentEvents } from "./History.ts";
@@ -46,7 +47,7 @@ const decodeJsonObject = Schema.decodeUnknownSync(Schema.JsonObject);
 const assistantParts = (events: ReadonlyArray<SessionEvent>) =>
   events.flatMap((event) => (event.type === "assistant/message" ? [event.data] : []));
 
-const usageOf = (parts: ReturnType<typeof assistantParts>) =>
+const usageOf = (parts: ReadonlyArray<{ readonly usage?: TokenUsage }>) =>
   parts.reduce(
     (total, { usage }) => ({
       input_tokens: total.input_tokens + (usage?.inputTokens ?? 0),
@@ -74,6 +75,20 @@ const resultOf = (events: ReadonlyArray<SessionEvent>): DeepSeekTurnOutcome<neve
   }
   const parts = assistantParts(events);
   if (reason.kind === "error") {
+    if (reason.error.code === "CONTENT_REFUSED") {
+      // The SDK emits final usage at message_stop before reporting a content refusal.
+      const attempt = events.findLast((event) => event.type === "assistant/attempt");
+      const usage = attempt?.data.stream.flatMap((frame) =>
+        frame.type === "chunk" && frame.chunk.type === "usage" ? [frame.chunk.usage] : [],
+      ).at(-1);
+      if (usage !== undefined) {
+        return {
+          kind: "refused",
+          text: "The model refused to complete the request.",
+          usage: usageOf([...parts, { usage }]),
+        };
+      }
+    }
     return {
       kind: "failed",
       ...(parts.some((part) => part.usage !== undefined) ? { usage: usageOf(parts) } : {}),
@@ -113,6 +128,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   await host.plugin(SessionProjection);
   await host.plugin(SystemPrompt);
   await host.plugin(ToolRuntime);
+  await host.plugin(NativeToolExecutor);
   await host.plugin(AgentRegistry);
   await host.plugin(durableSessionLog(storage));
   const connection = resolveAdapterOptions({

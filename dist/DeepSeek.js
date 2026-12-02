@@ -58,6 +58,7 @@ import { DeepSeekAdapter, DeepSeekFileStore, PUBLIC_BASE_URL, resolveAdapterOpti
 import SessionStore, { SessionId } from "@deepseek-ai/dsh-session";
 import SessionProjection from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
+import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
 import * as Schema from "effect/Schema";
 import { latestSegment, omitUnpublishedTurns, operationStart, segmentEvents } from "./History.js";
@@ -91,6 +92,18 @@ const resultOf = (events) => {
     }
     const parts = assistantParts(events);
     if (reason.kind === "error") {
+        if (reason.error.code === "CONTENT_REFUSED") {
+            // The SDK emits final usage at message_stop before reporting a content refusal.
+            const attempt = events.findLast((event) => event.type === "assistant/attempt");
+            const usage = attempt?.data.stream.flatMap((frame) => frame.type === "chunk" && frame.chunk.type === "usage" ? [frame.chunk.usage] : []).at(-1);
+            if (usage !== undefined) {
+                return {
+                    kind: "refused",
+                    text: "The model refused to complete the request.",
+                    usage: usageOf([...parts, { usage }]),
+                };
+            }
+        }
         return {
             kind: "failed",
             ...(parts.some((part) => part.usage !== undefined) ? { usage: usageOf(parts) } : {}),
@@ -125,6 +138,7 @@ export const openDeepSeekSession = async (options) => {
     await host.plugin(SessionProjection);
     await host.plugin(SystemPrompt);
     await host.plugin(ToolRuntime);
+    await host.plugin(NativeToolExecutor);
     await host.plugin(AgentRegistry);
     await host.plugin(durableSessionLog(storage));
     const connection = resolveAdapterOptions({
