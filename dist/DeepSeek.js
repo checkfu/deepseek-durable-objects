@@ -69,6 +69,16 @@ const key = (operationId) => `dsh-operation:${operationId}`;
 const parkedKey = (operationId) => `dsh-parked:${operationId}`;
 const isDeepSeekAnonymousId = (value) => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 const decodeJsonObject = Schema.decodeUnknownSync(Schema.JsonObject);
+const defaultProviderBaseUrl = (provider) => {
+    switch (provider) {
+        case "deepseek":
+            return PUBLIC_BASE_URL;
+        case "openrouter":
+            return "https://openrouter.ai/api";
+        default:
+            throw new TypeError("A base URL is required for a custom DeepSeek provider.");
+    }
+};
 const assistantParts = (events) => events.flatMap((event) => (event.type === "assistant/message" ? [event.data] : []));
 const usageOf = (parts) => parts.reduce((total, { usage }) => ({
     input_tokens: total.input_tokens + (usage?.inputTokens ?? 0),
@@ -126,6 +136,7 @@ const resultOf = (events) => {
 export const openDeepSeekSession = async (options) => {
     const { storage } = options;
     const provider = options.first.provider;
+    const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
     const readOperation = (operationId) => storage.kv.get(key(operationId));
     const readParked = (operationId) => {
         const parked = storage.kv.get(parkedKey(operationId));
@@ -142,7 +153,7 @@ export const openDeepSeekSession = async (options) => {
     await host.plugin(AgentRegistry);
     await host.plugin(durableSessionLog(storage));
     const connection = resolveAdapterOptions({
-        baseURL: options.baseUrl ?? PUBLIC_BASE_URL,
+        baseURL: baseUrl,
         defaultContextWindow: 1_000_000,
         maxTokens: 8192,
         models: [{ id: options.first.modelId, inputModalities: ["text"], contextWindow: 1_000_000 }],
@@ -154,19 +165,25 @@ export const openDeepSeekSession = async (options) => {
     }
     storage.kv.put("dsh-anonymous", anonymousId);
     let current;
-    const unmetered = async function* (source) {
+    const scopedStream = async function* (source, observer) {
         const iterator = source[Symbol.asyncIterator]();
         try {
             for (;;) {
-                const next = await withDeepSeekDispatch(provider, (send) => send(), () => iterator.next());
+                const next = await withDeepSeekDispatch(provider, observer?.dispatch ?? ((send) => send()), () => iterator.next(), options.fetchUpstream);
                 if (next.done === true) {
                     return;
                 }
+                await observer?.onChunk(next.value);
                 yield next.value;
             }
         }
         finally {
-            await iterator.return?.();
+            try {
+                await observer?.close();
+            }
+            finally {
+                await iterator.return?.();
+            }
         }
     };
     const recordStream = (chunks) => {
@@ -390,11 +407,14 @@ export const openDeepSeekSession = async (options) => {
         storage.kv.put(receipt, true);
     };
     const wake = async (handle, request, segment, message) => {
+        const active = () => current?.request === request;
+        const openRequestObserver = options.modelRequests?.(request, active);
         current = {
             request,
             handle,
             start: segment.start,
-            recordStream: options.recordRequests?.(request, () => current?.request === request) ?? unmetered,
+            recordStream: options.recordRequests?.(request, active) ??
+                ((chunks) => scopedStream(chunks, openRequestObserver?.())),
         };
         try {
             handle.agent.followup(message);

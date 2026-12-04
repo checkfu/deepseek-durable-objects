@@ -1,10 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects";
-import { withDeepSeekDispatch } from "@checkfu/deepseek-durable-objects/transport";
 
-const turn = {
+const firstTurn = {
   operationId: "turn:1",
-  provider: "deepseek",
   modelId: "deepseek-flash",
   system: null,
   text: "Ask for confirmation first.",
@@ -16,33 +14,30 @@ export class Session extends DurableObject {
 
   async fetch(request) {
     const { storage } = this.ctx;
+    const turn = { ...firstTurn, provider: this.env.PROVIDER_ROUTE.provider };
     this.#runtime ??= openDeepSeekSession({
       storage,
       sessionId: "workerd-test",
       first: turn,
       apiKey: "fixture",
-      baseUrl: "https://provider.invalid",
-      recordRequests: () => async function* (chunks) {
-        const iterator = chunks[Symbol.asyncIterator]();
-        try {
-          for (;;) {
-            const next = await withDeepSeekDispatch(
-              turn.provider,
-              (send) => send(),
-              () => iterator.next(),
-              (input, init) => {
-                const outgoing = new Request(input, init);
-                outgoing.headers.set("x-dispatched-by", "host");
-                return fetch(outgoing);
-              },
-            );
-            if (next.done) return;
-            yield next.value;
-          }
-        } finally {
-          await iterator.return?.();
-        }
+      baseUrl: this.env.PROVIDER_ROUTE.baseUrl,
+      fetchUpstream: (input, init) => {
+        const outgoing = new Request(input, init);
+        outgoing.headers.set("x-dispatched-by", "host");
+        return fetch(outgoing);
       },
+      modelRequests: (_request, active) => () => ({
+        dispatch: async (send) => {
+          if (!active()) throw new Error("The test no longer owns the provider request.");
+          return send();
+        },
+        onChunk: async (chunk) => {
+          if (chunk.type === "usage") storage.kv.put("usage-seen", chunk.usage.outputTokens);
+        },
+        close: async () => {
+          storage.kv.put("stream-closed", true);
+        },
+      }),
       tools: {
         list: async () => [
           {
@@ -62,6 +57,12 @@ export class Session extends DurableObject {
     const input = path === "/followup"
       ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
       : turn;
+    if (path === "/accounting") {
+      return Response.json({
+        closed: storage.kv.get("stream-closed"),
+        outputTokens: storage.kv.get("usage-seen"),
+      });
+    }
     if (request.method === "POST") {
       if (path === "/answer") {
         storage.kv.put("confirmed", true);

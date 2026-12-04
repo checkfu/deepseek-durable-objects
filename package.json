@@ -1,6 +1,6 @@
 {
   "name": "@checkfu/deepseek-durable-objects",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "DeepSeek agent sessions for SQLite-backed Cloudflare Durable Objects.",
   "license": "MIT",
   "repository": {
@@ -8,7 +8,8 @@
     "url": "https://github.com/checkfu/deepseek-durable-objects.git"
   },
   "files": [
-    "dist"
+    "dist",
+    "examples/worker"
   ],
   "type": "module",
   "sideEffects": false,
@@ -44,15 +45,16 @@
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "effect": "4.1.7",
+    "effect": "^4.1.7",
     "eventsource-parser": "3.1.1"
   },
   "devDependencies": {
-    "@alchemy.run/cloudflare-runtime": "https://pkg.alchemy.run/@alchemy.run/cloudflare-runtime/-/cbd8cd35b9e50ad07d3af4a8f666da46e05f95659a5f580b62ec46a0dcde67ba.tgz",
+    "@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
     "@types/node": "26.6.6",
     "miniflare": "5.20261117.0-beta",
     "rolldown": "1.2.16",
     "typescript": "7.0.2",
+    "unenv": "2.0.0-rc.24",
     "vitest": "5.1.1"
   },
   "engines": {

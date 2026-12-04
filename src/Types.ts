@@ -1,6 +1,7 @@
 import type { StreamChunk } from "@deepseek-ai/dsh-llm";
 import type * as Schema from "effect/Schema";
 import type { DeepSeekStorage } from "./Storage.ts";
+import type { DeepSeekDispatch } from "./WorkerdTransport.ts";
 
 export interface DeepSeekTurn {
   readonly operationId: string;
@@ -59,6 +60,13 @@ export type DeepSeekTurnOutcome<Action> =
   | { readonly kind: "failed"; readonly usage?: Usage }
   | { readonly kind: "interrupted" | "missing-credentials" };
 
+export interface DeepSeekRequestObserver {
+  /** Wrap each individual HTTP attempt, including provider SDK retries. */
+  readonly dispatch: DeepSeekDispatch;
+  readonly onChunk: (chunk: StreamChunk) => Promise<void>;
+  readonly close: () => Promise<void>;
+}
+
 export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action extends object> {
   readonly storage: DeepSeekStorage;
   readonly sessionId: string;
@@ -76,7 +84,16 @@ export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action ext
   };
   readonly startPreview?: (operationId: string, timestamp: number) => Preview | undefined;
   readonly apiKey: string | null;
+  /** The built-in provider endpoint when null. Custom providers require an explicit base URL. */
   readonly baseUrl: string | null;
+  /** Optional upstream transport. The runtime owns request scoping and redirect handling. */
+  readonly fetchUpstream?: typeof fetch;
+  /** Prepare per-stream accounting with one active ownership check per turn. */
+  readonly modelRequests?: (
+    request: Request,
+    active: () => boolean,
+  ) => () => DeepSeekRequestObserver;
+  /** @deprecated Use modelRequests to let the runtime own the provider stream. */
   readonly recordRequests?: (
     request: Request,
     active: () => boolean,
