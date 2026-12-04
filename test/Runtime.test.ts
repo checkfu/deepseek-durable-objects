@@ -7,6 +7,35 @@ import type { DeepSeekStorage, DeepSeekTurn } from "@checkfu/deepseek-durable-ob
 import { expect, it } from "vitest";
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
 
+it("requires a custom provider endpoint before opening the runtime", async () => {
+  const unexpected = () => {
+    throw new Error("Invalid provider configuration must not touch the session.");
+  };
+  await expect(
+    openDeepSeekSession({
+      storage: {
+        kv: { get: unexpected, put: unexpected },
+        list: unexpected,
+        sync: unexpected,
+        transactionSync: unexpected,
+        setAlarm: unexpected,
+      },
+      sessionId: "external-host",
+      first: {
+        operationId: "first",
+        provider: "custom",
+        modelId: "deepseek-flash",
+        system: null,
+        text: "Hello.",
+        unpublishedOperationIds: [],
+      },
+      apiKey: "fixture",
+      baseUrl: null,
+      tools: { list: unexpected, call: unexpected },
+    }),
+  ).rejects.toThrow("A base URL is required for a custom DeepSeek provider.");
+});
+
 it("runs without a Checkfu host and restores the native conversation in a new runtime", async () => {
   const requests: Array<string> = [];
   const provider = createServer((request, response) => {

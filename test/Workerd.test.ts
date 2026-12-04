@@ -14,6 +14,14 @@ const refusals = [
   { name: "tool refusal", answer: { tool: "confirm", refusal: "complete" } },
   { name: "incomplete refusal", answer: { text: "Unreviewed provider text.", refusal: "incomplete" } },
 ] as const;
+const hostRoute = {
+  provider: "deepseek",
+  baseUrl: "https://provider.invalid",
+  url: "https://provider.invalid/v1/messages",
+  apiKey: "fixture",
+  authorization: null,
+};
+const confirm = { tool: "confirm", refusal: undefined };
 const refused = {
   kind: "refused",
   text: "The model refused to complete the request.",
@@ -26,16 +34,41 @@ const refused = {
 };
 
 it.each([
-  { name: "parked tool", answer: { tool: "confirm", refusal: undefined } },
-  ...refusals,
+  { name: "parked tool", answer: confirm, route: hostRoute },
+  ...refusals.map((fixture) => ({ ...fixture, route: hostRoute })),
+  {
+    name: "parked tool using the DeepSeek default",
+    answer: confirm,
+    route: {
+      ...hostRoute,
+      baseUrl: null,
+      url: "https://api.deepseek.com/anthropic/v1/messages",
+    },
+  },
+  {
+    name: "parked tool using the OpenRouter default",
+    answer: confirm,
+    route: {
+      provider: "openrouter",
+      baseUrl: null,
+      url: "https://openrouter.ai/api/v1/messages",
+      apiKey: null,
+      authorization: "Bearer fixture",
+    },
+  },
 ] as const)(
   "preserves the $name outcome through a SQLite Durable Object restart",
-  async ({ answer }) => {
+  async ({ answer, route }) => {
     const compatibilityDate = "2026-11-17";
     const compatibilityFlags = ["nodejs_compat"];
     const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
     const script = join(output, "worker.mjs");
     const requests: Array<string> = [];
+    const dispatches: Array<{
+      readonly url: string;
+      readonly apiKey: string | null;
+      readonly authorization: string | null;
+    }> = [];
     let worker: Miniflare | undefined;
     try {
       const bundle = await rolldown({
@@ -55,10 +88,15 @@ it.each([
             compatibilityDate,
             compatibilityFlags,
             durableObjects: { SESSION: { className: "Session", useSQLite: true } },
+            bindings: { PROVIDER_ROUTE: { provider: route.provider, baseUrl: route.baseUrl } },
             resourcePersistencePath: join(output, "storage"),
             outboundService: async (request) => {
-              expect(request.url).toBe("https://provider.invalid/v1/messages");
               expect(request.headers.get("x-dispatched-by")).toBe("host");
+              dispatches.push({
+                url: request.url,
+                apiKey: request.headers.get("x-api-key"),
+                authorization: request.headers.get("authorization"),
+              });
               requests.push(await request.text());
               return scriptedMessage(
                 requests.length,
@@ -83,6 +121,8 @@ it.each([
       worker = open();
       const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
       const initial = await start.json();
+      const target = { url: route.url, apiKey: route.apiKey, authorization: route.authorization };
+      expect(dispatches).toEqual([target]);
       expect(initial).toEqual(expected);
       expect(requests).toHaveLength(1);
 
@@ -92,13 +132,16 @@ it.each([
       expect(await recovered.json()).toEqual(initial);
       expect(requests).toHaveLength(1);
 
-      const route = parked ? "answer" : "followup";
-      const resumed = await worker.dispatchFetch(`http://example.test/${route}`, { method: "POST" });
+      const followupPath = parked ? "answer" : "followup";
+      const resumed = await worker.dispatchFetch(`http://example.test/${followupPath}`, { method: "POST" });
       expect(await resumed.json()).toMatchObject({
         kind: "finished",
         text: "Continuation received.",
       });
       expect(requests).toHaveLength(2);
+      const accounting = await worker.dispatchFetch("http://example.test/accounting");
+      expect(await accounting.json()).toEqual({ closed: true, outputTokens: 7 });
+      expect(dispatches).toEqual([target, target]);
       if (parked) {
         expect(requests[1]).toContain("confirmed by the caller");
       } else {

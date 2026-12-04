@@ -28,11 +28,11 @@ import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
 import type { ParkedTools } from "./ParkedTools.ts";
 import { durableSessionLog } from "./SessionLog.ts";
 import { fetch as workerdFetch, withDeepSeekDispatch } from "./WorkerdTransport.ts";
-import type { DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
+import type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 
 export type { StreamChunk } from "@deepseek-ai/dsh-llm";
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
+export type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 
 const key = (operationId: string) => `dsh-operation:${operationId}`;
 const parkedKey = (operationId: string) => `dsh-parked:${operationId}`;
@@ -43,6 +43,17 @@ const isDeepSeekAnonymousId = (value: unknown): value is DeepSeekAnonymousId =>
   typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 
 const decodeJsonObject = Schema.decodeUnknownSync(Schema.JsonObject);
+
+const defaultProviderBaseUrl = (provider: string): string => {
+  switch (provider) {
+    case "deepseek":
+      return PUBLIC_BASE_URL;
+    case "openrouter":
+      return "https://openrouter.ai/api";
+    default:
+      throw new TypeError("A base URL is required for a custom DeepSeek provider.");
+  }
+};
 
 const assistantParts = (events: ReadonlyArray<SessionEvent>) =>
   events.flatMap((event) => (event.type === "assistant/message" ? [event.data] : []));
@@ -115,6 +126,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 ) => {
   const { storage } = options;
   const provider = options.first.provider;
+  const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
   const readOperation = (operationId: string) =>
     storage.kv.get<DeepSeekOperation>(key(operationId));
   const readParked = (operationId: string) => {
@@ -132,7 +144,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   await host.plugin(AgentRegistry);
   await host.plugin(durableSessionLog(storage));
   const connection = resolveAdapterOptions({
-    baseURL: options.baseUrl ?? PUBLIC_BASE_URL,
+    baseURL: baseUrl,
     defaultContextWindow: 1_000_000,
     maxTokens: 8192,
     models: [{ id: options.first.modelId, inputModalities: ["text"], contextWindow: 1_000_000 }],
@@ -151,22 +163,31 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         readonly recordStream: (chunks: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>;
       }
     | undefined;
-  const unmetered = async function* (source: AsyncIterable<StreamChunk>) {
+  const scopedStream = async function* (
+    source: AsyncIterable<StreamChunk>,
+    observer: DeepSeekRequestObserver | undefined,
+  ) {
     const iterator = source[Symbol.asyncIterator]();
     try {
       for (;;) {
         const next = await withDeepSeekDispatch(
           provider,
-          (send) => send(),
+          observer?.dispatch ?? ((send) => send()),
           () => iterator.next(),
+          options.fetchUpstream,
         );
         if (next.done === true) {
           return;
         }
+        await observer?.onChunk(next.value);
         yield next.value;
       }
     } finally {
-      await iterator.return?.();
+      try {
+        await observer?.close();
+      } finally {
+        await iterator.return?.();
+      }
     }
   };
   const recordStream = (chunks: AsyncIterable<StreamChunk>) => {
@@ -399,12 +420,15 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     segment: DeepSeekSegment,
     message: UserMessage,
   ) => {
+    const active = () => current?.request === request;
+    const openRequestObserver = options.modelRequests?.(request, active);
     current = {
       request,
       handle,
       start: segment.start,
       recordStream:
-        options.recordRequests?.(request, () => current?.request === request) ?? unmetered,
+        options.recordRequests?.(request, active) ??
+        ((chunks) => scopedStream(chunks, openRequestObserver?.())),
     };
     try {
       handle.agent.followup(message);
