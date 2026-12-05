@@ -83,6 +83,8 @@ export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action ext
     };
     readonly startPreview?: (operationId: string, timestamp: number) => Preview | undefined;
     readonly apiKey: string | null;
+    /** Reasoning effort for this runtime. Omit it to use the provider default. */
+    readonly reasoningEffort?: "low" | "high" | "max";
     /** The built-in provider endpoint when null. Custom providers require an explicit base URL. */
     readonly baseUrl: string | null;
     /** Optional upstream transport. The runtime owns request scoping and redirect handling. */

@@ -146,6 +146,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   const connection = resolveAdapterOptions({
     baseURL: baseUrl,
     defaultContextWindow: 1_000_000,
+    ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     maxTokens: 8192,
     models: [{ id: options.first.modelId, inputModalities: ["text"], contextWindow: 1_000_000 }],
   });
