@@ -15,11 +15,13 @@ export class Session extends DurableObject {
   async fetch(request) {
     const { storage } = this.ctx;
     const turn = { ...firstTurn, provider: this.env.PROVIDER_ROUTE.provider };
+    const { effort } = this.env.PROVIDER_ROUTE;
     this.#runtime ??= openDeepSeekSession({
       storage,
       sessionId: "workerd-test",
       first: turn,
       apiKey: "fixture",
+      ...(effort === undefined ? {} : { reasoningEffort: effort }),
       baseUrl: this.env.PROVIDER_ROUTE.baseUrl,
       fetchUpstream: (input, init) => {
         const outgoing = new Request(input, init);

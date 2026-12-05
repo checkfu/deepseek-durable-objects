@@ -85,6 +85,7 @@ it("runs without a Checkfu host and restores the native conversation in a new ru
         sessionId: "external-host",
         first,
         apiKey: "fixture",
+        reasoningEffort: "low",
         baseUrl: `http://127.0.0.1:${address.port}`,
         tools: {
           list: async () => [],
@@ -107,6 +108,9 @@ it("runs without a Checkfu host and restores the native conversation in a new ru
       text: "Violet is still saved.",
     });
     expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(JSON.parse(request)).toMatchObject({ output_config: { effort: "low" } });
+    }
     expect(requests[1]).toContain("Remember violet.");
     expect(requests[1]).toContain("The marker is violet.");
   } finally {

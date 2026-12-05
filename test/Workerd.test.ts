@@ -20,6 +20,7 @@ const hostRoute = {
   url: "https://provider.invalid/v1/messages",
   apiKey: "fixture",
   authorization: null,
+  effort: undefined,
 };
 const confirm = { tool: "confirm", refusal: undefined };
 const refused = {
@@ -54,6 +55,7 @@ it.each([
       url: "https://openrouter.ai/api/v1/messages",
       apiKey: null,
       authorization: "Bearer fixture",
+      effort: "max",
     },
   },
 ] as const)(
@@ -88,7 +90,13 @@ it.each([
             compatibilityDate,
             compatibilityFlags,
             durableObjects: { SESSION: { className: "Session", useSQLite: true } },
-            bindings: { PROVIDER_ROUTE: { provider: route.provider, baseUrl: route.baseUrl } },
+            bindings: {
+              PROVIDER_ROUTE: {
+                provider: route.provider,
+                baseUrl: route.baseUrl,
+                ...(route.effort === undefined ? {} : { effort: route.effort }),
+              },
+            },
             resourcePersistencePath: join(output, "storage"),
             outboundService: async (request) => {
               expect(request.headers.get("x-dispatched-by")).toBe("host");
@@ -142,6 +150,12 @@ it.each([
       const accounting = await worker.dispatchFetch("http://example.test/accounting");
       expect(await accounting.json()).toEqual({ closed: true, outputTokens: 7 });
       expect(dispatches).toEqual([target, target]);
+      for (const request of requests) {
+        expect(JSON.parse(request)).toMatchObject({
+          output_config: { effort: route.effort ?? "high" },
+          thinking: { type: route.provider === "openrouter" ? "adaptive" : "enabled" },
+        });
+      }
       if (parked) {
         expect(requests[1]).toContain("confirmed by the caller");
       } else {
