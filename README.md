@@ -22,4 +22,6 @@ Add `deepSeekWorkerdBuild` from `@checkfu/deepseek-durable-objects/workerd` to t
 
 ## Develop
 
-Run `bun install --frozen-lockfile` and `bun run verify`. The checks include the compiled package, direct provider fixtures, and a Workerd restart against the same SQLite Durable Object. Commit the generated `dist/` after changing the source; CI checks that it matches. To release, update the version and lockfile, merge to `main`, push the matching `v<version>` tag, and run `npm publish` from that commit.
+Run `bun install --frozen-lockfile` and `bun run verify`. Commit the generated `dist/` when source changes. CI also installs the package in clean consumers and exercises Workerd recovery.
+
+Configure [trusted publishing](https://docs.npmjs.com/trusted-publishers/) for `checkfu/deepseek-durable-objects` and `ci.yml` with `npm publish` allowed. To release, merge the version bump and push the matching `v<version>` tag. CI publishes the verified tarball, checks its registry integrity, and attaches it to the GitHub release.

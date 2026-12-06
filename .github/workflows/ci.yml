@@ -54,20 +54,58 @@ jobs:
           path: ${{ runner.temp }}/package/
           if-no-files-found: error
 
-  release:
-    if: github.ref_type == 'tag'
+  publish:
+    name: Publish verified release
+    if: github.ref_type == 'tag' && github.event_name == 'push'
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     permissions:
       contents: write
+      id-token: write
     steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: verified-package
           path: package
+      - name: Publish to npm using trusted publishing
+        working-directory: package
+        shell: bash
+        run: |
+          sha256sum --check --strict SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          artifact="checkfu-deepseek-durable-objects-$version.tgz"
+          test -f "$artifact"
+          spec="@checkfu/deepseek-durable-objects@$version"
+          expected="sha512-$(openssl dgst -sha512 -binary "$artifact" | openssl base64 -A)"
+          registry_error="$(mktemp)"
+          if ! actual=$(npm view "$spec" dist.integrity --prefer-online --fetch-retries=0 2>"$registry_error"); then
+            if ! grep -q '^npm error code E404$' "$registry_error"; then
+              cat "$registry_error" >&2
+              exit 1
+            fi
+            npm publish "./$artifact" --access public --ignore-scripts
+            for delay in 0 1 2 4 8 16 32 64; do
+              sleep "$delay"
+              if actual=$(npm view "$spec" dist.integrity --prefer-online --fetch-retries=0 2>"$registry_error"); then
+                break
+              fi
+            done
+          fi
+          if [[ "$actual" != "$expected" ]]; then
+            echo "The registry did not return the verified archive for $spec" >&2
+            exit 1
+          fi
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd package && sha256sum --check SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes package/*.tgz package/SHA256SUMS
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            artifact="package/checkfu-deepseek-durable-objects-${GITHUB_REF_NAME#v}.tgz"
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "$artifact" package/SHA256SUMS
+          fi
