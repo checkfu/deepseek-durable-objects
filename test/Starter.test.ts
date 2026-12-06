@@ -18,15 +18,19 @@ it("recovers the installed Worker starter by alarm without a second model reques
       { cwd: root, encoding: "utf8" },
     ).trim();
     execFileSync(
-      "bun",
+      "npm",
       [
-        "add",
+        "install",
         "--ignore-scripts",
+        "--strict-peer-deps",
+        "--prefer-offline",
+        "--no-audit",
+        "--no-fund",
         tarball,
         "@alchemy.run/cloudflare-runtime@2.0.0-beta.87",
         "rolldown@1.2.16",
       ],
-      { cwd: consumer, stdio: "pipe", timeout: 30_000 },
+      { cwd: consumer, stdio: "pipe", timeout: 90_000 },
     );
     const example = join(consumer, "worker");
     await cp(join(consumer, "node_modules/@checkfu/deepseek-durable-objects/examples/worker"), example, {
@@ -105,4 +109,4 @@ it("recovers the installed Worker starter by alarm without a second model reques
     await worker?.dispose();
     await rm(consumer, { recursive: true, force: true });
   }
-}, 75_000);
+}, 150_000);
