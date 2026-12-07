@@ -18395,7 +18395,14 @@ function _usingCtx() {
 }
 // src/DeepSeek.ts
 const key = (operationId) => `dsh-operation:${operationId}`;
-const parkedKey = (operationId) => `dsh-parked:${operationId}`;
+const parkedPrefix = "dsh-parked:";
+const parkedKey = (operationId) => parkedPrefix + operationId;
+var DeepSeekBusy = class extends Error {
+	name = "DeepSeekBusy";
+	constructor() {
+		super("This session is waiting for a parked tool.");
+	}
+};
 const isDeepSeekAnonymousId = (value) => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
 const defaultProviderBaseUrl = (provider) => {
 	switch (provider) {
@@ -18504,6 +18511,7 @@ const openDeepSeekSession = async (options) => {
 	if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) throw new RangeError("DeepSeek model token settings must be positive safe integers.");
 	const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
 	const readOperation = (operationId) => storage.kv.get(key(operationId));
+	const wasCancelled = (operation) => typeof operation !== "number" && operation?.cancelledSession === options.sessionId;
 	const readParked = (operationId) => {
 		const parked = storage.kv.get(parkedKey(operationId));
 		return parked !== void 0 && parked.tools.length > 0 ? parked : void 0;
@@ -18681,6 +18689,8 @@ const openDeepSeekSession = async (options) => {
 		return owner;
 	};
 	let submitting;
+	let maintenance;
+	let cancellationPending = true;
 	let finishing;
 	const finish = (handle) => {
 		finishing ??= (async () => {
@@ -18712,6 +18722,51 @@ const openDeepSeekSession = async (options) => {
 			_usingCtx$1.e = _;
 		} finally {
 			await _usingCtx$1.d();
+		}
+	};
+	const parkedOperations = () => storage.list({ prefix: parkedPrefix });
+	const repairCancelled = async (handle, signal) => {
+		if (!cancellationPending) return;
+		try {
+			while (cancellationPending) {
+				cancellationPending = false;
+				for (const [storedKey, parked] of await parkedOperations()) {
+					if (parked.tools.length === 0) continue;
+					const operation = readOperation(storedKey.slice(11));
+					if (operation === void 0 || !wasCancelled(operation)) continue;
+					const offset = operationStart(operation);
+					const history = await readLog(offset, signal);
+					omitUnpublishedTurns(handle.agent.session, history, offset, [operation]);
+					await finish(handle);
+					storage.kv.put(storedKey, {
+						...parked,
+						cancelledTools: parked.tools,
+						tools: []
+					});
+				}
+			}
+		} catch (error) {
+			cancellationPending = true;
+			throw error;
+		}
+	};
+	const repairWhenIdle = (signal) => {
+		if (maintenance !== void 0) return maintenance;
+		if (!cancellationPending || submitting !== void 0 || current !== void 0) return;
+		maintenance = Promise.resolve().then(async () => {
+			try {
+				await repairCancelled(await getAgent(), signal);
+			} finally {
+				maintenance = void 0;
+			}
+		});
+		return maintenance;
+	};
+	const checkParked = async (request) => {
+		const unpublished = new Set(request.unpublishedOperationIds);
+		for (const [storedKey, parked] of await parkedOperations()) {
+			const operationId = storedKey.slice(11);
+			if (parked.tools.some(({ action }) => action !== null) && !unpublished.has(operationId) && !wasCancelled(readOperation(operationId))) throw new DeepSeekBusy();
 		}
 	};
 	const seedPublishedHistory = async (handle, signal) => {
@@ -18784,6 +18839,7 @@ const openDeepSeekSession = async (options) => {
 	};
 	const resume = async (request, operation, parked, handle, signal) => {
 		const events = await readLog(parked.start, signal);
+		if (wasCancelled(readOperation(request.operationId))) return;
 		const modelCalls = parkedModelCalls(events, parked);
 		const outcomes = (await Promise.allSettled(parked.tools.map(async (tool, index) => {
 			if (tool.outcome !== void 0) return tool.outcome;
@@ -18812,6 +18868,7 @@ const openDeepSeekSession = async (options) => {
 			return result.value;
 		});
 		signal.throwIfAborted();
+		if (wasCancelled(readOperation(request.operationId))) return;
 		if (outcomes.some((outcome) => outcome.kind === "paused")) return;
 		const previous = operation.continuations ?? [];
 		const prepared = previous.at(-1);
@@ -18842,7 +18899,9 @@ const openDeepSeekSession = async (options) => {
 			applyToolResult(handle.agent.session, events, modelCall, outcome);
 		}
 		await finish(handle);
+		if (cancellationPending) await repairCancelled(handle, signal);
 		signal.throwIfAborted();
+		if (wasCancelled(readOperation(request.operationId))) return;
 		storage.transactionSync(() => {
 			storage.kv.put(key(request.operationId), {
 				...operation,
@@ -18855,12 +18914,38 @@ const openDeepSeekSession = async (options) => {
 		});
 		await wake(handle, request, segment, message);
 	};
+	const cancelParked = (operationId) => {
+		const operation = readOperation(operationId);
+		if (operation === void 0 || typeof operation === "number" || wasCancelled(operation) || readParked(operationId) === void 0) return false;
+		storage.kv.put(key(operationId), {
+			...operation,
+			cancelledSession: options.sessionId
+		});
+		cancellationPending = true;
+		return true;
+	};
+	const cancel = async (operationId) => {
+		const parked = cancelParked(operationId);
+		const live = current;
+		const stopping = live?.request.operationId === operationId;
+		if (stopping) {
+			live.handle.agent.cancel({ kind: "user" });
+			await finish(live.handle);
+			cancelParked(operationId);
+		}
+		if (stopping || parked) await repairWhenIdle(new AbortController().signal)?.catch(() => {
+			console.warn("DeepSeek will retry cancelled history cleanup when the session is used.");
+		});
+		return stopping || parked;
+	};
 	return {
 		submit: async (request, signal) => {
 			signal.throwIfAborted();
+			if (maintenance !== void 0) await maintenance;
+			signal.throwIfAborted();
 			const operation = readOperation(request.operationId);
 			const parked = readParked(request.operationId);
-			if (options.apiKey === null || operation !== void 0 && parked === void 0) return;
+			if (options.apiKey === null || wasCancelled(operation) || operation !== void 0 && parked === void 0) return;
 			const activeOperationId = current?.request.operationId ?? submitting?.operationId;
 			if (activeOperationId === request.operationId) return;
 			if (activeOperationId !== void 0) throw new Error("The DeepSeek agent is not available for submission.");
@@ -18868,8 +18953,11 @@ const openDeepSeekSession = async (options) => {
 				if (options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
 				signal.throwIfAborted();
 				const handle = await getAgent();
+				await repairCancelled(handle, signal);
+				if (operation === void 0 && options.whenParked === "reject") await checkParked(request);
 				const tools = await options.tools.list(request, signal);
 				signal.throwIfAborted();
+				if (wasCancelled(readOperation(request.operationId))) return;
 				registerTools(handle.agent.ctx, tools);
 				if (operation !== void 0) {
 					if (typeof operation !== "number" && parked !== void 0) await resume(request, operation, parked, handle, signal);
@@ -18886,6 +18974,7 @@ const openDeepSeekSession = async (options) => {
 				signal.throwIfAborted();
 				omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
 				await seedPublishedHistory(handle, signal);
+				if (cancellationPending) await repairCancelled(handle, signal);
 				signal.throwIfAborted();
 				const message = createUserMessage({
 					content: [{
@@ -18913,6 +19002,13 @@ const openDeepSeekSession = async (options) => {
 		},
 		settle: async (request, signal) => {
 			if (options.apiKey === null) return { kind: "missing-credentials" };
+			if (wasCancelled(readOperation(request.operationId))) {
+				await repairWhenIdle(signal);
+				return {
+					kind: "interrupted",
+					cause: "cancelled"
+				};
+			}
 			if (submitting?.operationId === request.operationId) {
 				await submitting.completion;
 				signal.throwIfAborted();
@@ -18921,6 +19017,13 @@ const openDeepSeekSession = async (options) => {
 			if (operation === void 0) return null;
 			if (current?.request.operationId === request.operationId) await finish(current.handle);
 			else await getAgent();
+			if (wasCancelled(readOperation(request.operationId))) {
+				await repairWhenIdle(signal);
+				return {
+					kind: "interrupted",
+					cause: "cancelled"
+				};
+			}
 			const parked = readParked(request.operationId);
 			const settled = parked !== void 0 && typeof operation !== "number" && operation.continuations?.at(-1)?.preparing === true ? {
 				...operation,
@@ -18943,14 +19046,8 @@ const openDeepSeekSession = async (options) => {
 				totalUsage: addUsage(prior, usage)
 			};
 		},
-		abort: async (operationId) => {
-			if (current?.request.operationId === operationId) {
-				const { handle } = current;
-				handle.agent.cancel({ kind: "user" });
-				await finish(handle);
-			}
-			return true;
-		}
+		cancel,
+		abort: cancel
 	};
 };
-export { openDeepSeekSession as t };
+export { openDeepSeekSession as n, DeepSeekBusy as t };

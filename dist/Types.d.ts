@@ -73,7 +73,7 @@ export type DeepSeekTurnOutcome<Action> = {
     readonly error: DeepSeekFailure;
 } | {
     readonly kind: "interrupted";
-    readonly cause: "aborted" | "restarted";
+    readonly cause: "aborted" | "restarted" | "cancelled";
     readonly partialText?: string;
 } | {
     readonly kind: "missing-credentials";
@@ -92,6 +92,7 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
     readonly system?: string | null;
     readonly maxTokens?: number;
     readonly contextWindow?: number;
+    readonly whenParked?: "bypass" | "reject";
     readonly publishedSeed?: ReadonlyArray<TranscriptTurn>;
     readonly systemInstructions?: string;
     readonly waitingForTool?: string;
