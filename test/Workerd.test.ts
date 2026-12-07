@@ -48,6 +48,15 @@ const emptyUsage = {
 
 it.each([
   { name: "parked tool", answer: confirm, route: hostRoute },
+  {
+    name: "two tools when a restart cuts off a resumed call",
+    answer: {
+      tools: [{ id: "toolu_confirm", name: "confirm" }, { id: "toolu_review", name: "review" }],
+      refusal: undefined,
+    },
+    route: hostRoute,
+    crashDuringResume: true,
+  },
   { name: "refusal after a parked tool", answer: confirm, route: hostRoute, continuation: "refused" },
   { name: "HTTP 401 after a parked tool", answer: confirm, route: hostRoute, continuation: "failed" },
   ...refusals.map((fixture) => ({ ...fixture, route: hostRoute })),
@@ -77,6 +86,7 @@ it.each([
   async (scenario) => {
     const { answer, route } = scenario;
     const continuation = "continuation" in scenario ? scenario.continuation : undefined;
+    const crashDuringResume = "crashDuringResume" in scenario;
     const compatibilityDate = "2026-11-17";
     const compatibilityFlags = ["nodejs_compat"];
     const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
@@ -107,6 +117,7 @@ it.each([
             compatibilityFlags,
             durableObjects: { SESSION: { className: "Session", useSQLite: true } },
             bindings: {
+              MULTI_TOOLS: crashDuringResume,
               PROVIDER_ROUTE: {
                 provider: route.provider,
                 baseUrl: route.baseUrl,
@@ -149,6 +160,38 @@ it.each([
       worker = open();
       const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
       const initial = await start.json();
+      if (crashDuringResume) {
+        expect(initial).toMatchObject({
+          kind: "paused", calls: [{ tool: "confirm" }, { tool: "review" }],
+        });
+        const running = worker.dispatchFetch("http://example.test/held-answer", { method: "POST" })
+          .then(async (response) => {
+            await response.text();
+            return response.status;
+          })
+          .catch(() => 0);
+        const toolStats = async () => (await worker!.dispatchFetch("http://example.test/tool-stats")).json();
+        await expect.poll(toolStats, { timeout: 5000 }).toEqual({
+          confirm: { started: 1, completed: 1 },
+          review: { started: 1, completed: 0 },
+        });
+        await worker.dispatchFetch("http://example.test/crash", { method: "POST" }).catch(() => {});
+        expect(await running).not.toBe(200);
+        await worker.dispose();
+        worker = open();
+        expect(requests).toHaveLength(1);
+
+        const recovered = await worker.dispatchFetch("http://example.test/answer", { method: "POST" });
+        expect(await recovered.json()).toMatchObject({ kind: "finished", text: "Continuation received." });
+        expect(await toolStats()).toEqual({
+          confirm: { started: 1, completed: 1 },
+          review: { started: 2, completed: 1 },
+        });
+        expect(requests).toHaveLength(2);
+        expect(requests[1]?.match(/confirmed by the caller/g)).toHaveLength(1);
+        expect(requests[1]?.match(/review completed/g)).toHaveLength(1);
+        return;
+      }
       const target = { url: route.url, apiKey: route.apiKey, authorization: route.authorization };
       expect(dispatches).toEqual([target]);
       const initialUsage = "usage" in expected ? expected.usage : emptyUsage;

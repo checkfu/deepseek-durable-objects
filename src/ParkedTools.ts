@@ -1,12 +1,13 @@
 import { createSystemMessage, createToolResultMessage } from "@deepseek-ai/dsh-llm";
 import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
-import type { DeepSeekToolCall } from "./Types.ts";
+import type { DeepSeekToolCall, DeepSeekToolOutcome } from "./Types.ts";
 
 export interface ParkedTools<Action> {
   readonly start: number;
   readonly tools: ReadonlyArray<{
     readonly call: DeepSeekToolCall;
     readonly action: Action | null;
+    readonly outcome?: Extract<DeepSeekToolOutcome<never>, { kind: "result" }>;
   }>;
 }
 

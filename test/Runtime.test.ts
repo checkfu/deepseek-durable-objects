@@ -230,3 +230,103 @@ it("keeps the partial reply after aborting a running model request", async () =>
   expect(await (await open()).settle(firstTurn, signal)).toEqual(expected);
   expect(requests).toBe(1);
 }, 15_000);
+
+it("resumes two parked tools without invoking a completed call again", async () => {
+  const storage = memoryStorage();
+  const requests: Array<string> = [];
+  const allowed = new Set<string>();
+  const executions: Array<string> = [];
+  const tools = [
+    { id: "toolu_confirm", name: "confirm" },
+    { id: "toolu_review", name: "review" },
+  ];
+  const open = () => openDeepSeekSession({
+    storage,
+    sessionId: "parked",
+    first: firstTurn,
+    apiKey: "fixture",
+    baseUrl: "https://provider.invalid",
+    recoveryAlarm: false,
+    fetchUpstream: async (_input, init) => {
+      requests.push(String(init?.body));
+      return scriptedMessage(requests.length, requests.length === 1 ? { tools } : { text: "Both complete." });
+    },
+    tools: {
+      list: async () => tools.map(({ name }) => ({ name, description: name, parameters: { type: "object" } })),
+      call: async (_request, { name }) => {
+        if (!allowed.has(name)) return { kind: "paused", action: { name } };
+        executions.push(name);
+        return { kind: "result", text: `${name} completed`, isError: false };
+      },
+    },
+  });
+  const signal = AbortSignal.timeout(10_000);
+  const first = await open();
+  await first.submit(firstTurn, signal);
+  expect(await first.settle(firstTurn, signal)).toMatchObject({
+    kind: "paused", calls: [{ name: "confirm" }, { name: "review" }],
+  });
+  allowed.add("confirm");
+  await first.submit(firstTurn, signal);
+  expect(await first.settle(firstTurn, signal)).toMatchObject({ kind: "paused", calls: [{ name: "review" }] });
+  expect(executions).toEqual(["confirm"]);
+  expect(requests).toHaveLength(1);
+
+  const reopened = await open();
+  allowed.add("review");
+  await reopened.submit(firstTurn, signal);
+  expect(await reopened.settle(firstTurn, signal)).toMatchObject({ kind: "finished", text: "Both complete." });
+  expect(executions).toEqual(["confirm", "review"]);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toContain("confirm completed");
+  expect(requests[1]).toContain("review completed");
+});
+
+it("admits a concurrent resume only once while the saved tool runs", async () => {
+  const started = Promise.withResolvers<void>();
+  const invokedTwice = Promise.withResolvers<"invoked twice">();
+  const release = Promise.withResolvers<void>();
+  let ready = false;
+  let calls = 0;
+  let requests = 0;
+  const runtime = await openDeepSeekSession({
+    storage: memoryStorage(),
+    sessionId: "parallel-resume",
+    first: firstTurn,
+    apiKey: "fixture",
+    baseUrl: "https://provider.invalid",
+    recoveryAlarm: false,
+    fetchUpstream: async () => {
+      requests++;
+      return scriptedMessage(requests, requests === 1 ? { tool: "confirm" } : { text: "Confirmed once." });
+    },
+    tools: {
+      list: async () => [{ name: "confirm", description: "Confirm.", parameters: { type: "object" } }],
+      call: async () => {
+        if (!ready) return { kind: "paused", action: { name: "confirm" } };
+        calls++;
+        if (calls > 1) invokedTwice.resolve("invoked twice");
+        started.resolve();
+        await release.promise;
+        return { kind: "result", text: "Confirmed.", isError: false };
+      },
+    },
+  });
+  const signal = AbortSignal.timeout(10_000);
+  await runtime.submit(firstTurn, signal);
+  expect(await runtime.settle(firstTurn, signal)).toMatchObject({ kind: "paused" });
+  ready = true;
+  const resume = runtime.submit(firstTurn, signal);
+  await started.promise;
+  const duplicate = runtime.submit(firstTurn, signal);
+  try {
+    const result = await Promise.race([duplicate.then(() => "deduplicated"), invokedTwice.promise]);
+    expect(result).toBe("deduplicated");
+    expect(calls).toBe(1);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([resume, duplicate]);
+  }
+  expect(await runtime.settle(firstTurn, signal)).toMatchObject({ kind: "finished", text: "Confirmed once." });
+  expect(requests).toBe(2);
+});

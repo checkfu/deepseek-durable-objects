@@ -22,6 +22,8 @@ Use `totalUsage` to include earlier segments after a tool pause. `usage` covers 
 
 Set `recoveryAlarm: false` if your host already schedules recovery. To override the initial turn's configuration, set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime.
 
+The engine saves each returned parked-tool result before resuming the model. If a tool is interrupted before it returns, the raw engine may call it again. Hosts should journal dispatch before starting a tool with side effects.
+
 Deploy with plain Wrangler and `nodejs_compat`. The [Worker starter](examples/worker/README.md) includes a SQLite Durable Object and alarm recovery. The previous `./workerd` plugin remains available for existing builds.
 
 ## Develop
