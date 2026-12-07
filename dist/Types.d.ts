@@ -133,6 +133,8 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
     readonly contextWindow?: number;
     /** Enable byte-based image input for a vision model. */
     readonly imagesBinding?: DeepSeekImagesBinding;
+    /** Maximum images accepted in one submitted turn. Defaults to eight. */
+    readonly maxInputImages?: number;
     /** Maximum number of retained images sent in one model request. */
     readonly maxRetainedImages?: number;
     /** Include provider reasoning in a finished result. Defaults to false. */

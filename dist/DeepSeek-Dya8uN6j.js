@@ -18374,6 +18374,8 @@ const inputLimits = {
 	maxImageDimension: 4096,
 	mediaTypes: deepSeekImageMediaTypes
 };
+const maxHostImageCount = 600;
+const preparationConcurrency = 4;
 const jpeg = "image/jpeg";
 const sha256 = async (data) => Buffer$1.from(await crypto.subtle.digest("SHA-256", data)).toString("hex");
 const stream = (data) => new Blob([Uint8Array.from(data)]).stream();
@@ -18393,19 +18395,24 @@ const dimensions = ({ width, height }) => {
 	};
 };
 var DurableImages = class extends AttachmentStore {
-	imageLimits = inputLimits;
+	imageLimits;
 	storage;
 	session;
 	images;
 	admission;
-	constructor(context, storage, session, images) {
+	constructor(context, storage, session, images, maxInputImages = inputLimits.maxImagesPerMessage) {
 		super(context);
+		if (!Number.isSafeInteger(maxInputImages) || maxInputImages < 1 || maxInputImages > maxHostImageCount) throw new RangeError(`maxInputImages must be between 1 and ${maxHostImageCount}.`);
+		this.imageLimits = {
+			...inputLimits,
+			maxImagesPerMessage: maxInputImages
+		};
 		this.storage = storage;
 		this.session = session;
 		this.images = images;
 	}
 	async admit(inputs, signal) {
-		if (inputs.length > inputLimits.maxImagesPerMessage || inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) throw invalidImage("The image batch exceeds the DeepSeek input limit.");
+		if (inputs.length > this.imageLimits.maxImagesPerMessage || inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) throw invalidImage("The image batch exceeds the DeepSeek input limit.");
 		signal.throwIfAborted();
 		this.admission = signal;
 		try {
@@ -18484,12 +18491,16 @@ var DurableImages = class extends AttachmentStore {
 	async saveImages(inputs) {
 		this.validateImageBatch(inputs);
 		const signal = this.admission;
-		const entries = await Promise.all(inputs.map((input) => this.prepare(input, signal)));
-		signal?.throwIfAborted();
-		this.validateImageBatch(entries.map(({ data }) => ({
-			data,
-			mediaType: jpeg
-		})));
+		const entries = [];
+		let preparedBytes = 0;
+		for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
+			signal?.throwIfAborted();
+			const prepared = await Promise.all(inputs.slice(offset, offset + preparationConcurrency).map((input) => this.prepare(input, signal)));
+			signal?.throwIfAborted();
+			preparedBytes += prepared.reduce((bytes, { data }) => bytes + data.length, 0);
+			if (preparedBytes > this.imageLimits.maxMessageImageBytes) throw invalidImage("The prepared images exceed the DeepSeek input limit.");
+			entries.push(...prepared);
+		}
 		this.storage.transactionSync(() => {
 			for (const entry of entries) this.storage.kv.put(this.key(entry.ref.attachmentId), entry);
 		});
@@ -18955,7 +18966,7 @@ const openDeepSeekSession = async (options) => {
 	await host.plugin(lib_exports);
 	await host.plugin(AgentRegistry);
 	await host.plugin(durableSessionLog(storage));
-	const images = options.imagesBinding === void 0 ? void 0 : new DurableImages(host, storage, options.sessionId, options.imagesBinding);
+	const images = options.imagesBinding === void 0 ? void 0 : new DurableImages(host, storage, options.sessionId, options.imagesBinding, options.maxInputImages);
 	const connection = resolveAdapterOptions({
 		baseURL: baseUrl,
 		defaultContextWindow: contextWindow,
