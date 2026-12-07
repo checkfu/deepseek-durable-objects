@@ -41,6 +41,7 @@ export class Session extends DurableObject {
       apiKey: "fixture",
       recoveryAlarm: this.env.ENABLE_RECOVERY_ALARM === true,
       ...(binding === undefined ? {} : { imagesBinding: binding }),
+      ...(this.env.MAX_INPUT_IMAGES === undefined ? {} : { maxInputImages: this.env.MAX_INPUT_IMAGES }),
       ...(this.env.MAX_HISTORY_IMAGES === undefined ? {} : { maxRetainedImages: this.env.MAX_HISTORY_IMAGES }),
       ...(this.env.INCLUDE_REASONING ? { includeReasoning: true } : {}),
       ...(effort === undefined ? {} : { reasoningEffort: effort }),

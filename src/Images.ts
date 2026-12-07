@@ -20,6 +20,8 @@ const inputLimits = {
   maxImageDimension: 4096,
   mediaTypes: deepSeekImageMediaTypes,
 };
+const maxHostImageCount = 600;
+const preparationConcurrency = 4;
 const jpeg = "image/jpeg";
 const sha256 = async (data: Uint8Array<ArrayBuffer>) =>
   Buffer.from(await crypto.subtle.digest("SHA-256", data)).toString("hex");
@@ -48,7 +50,7 @@ const dimensions = ({ width, height }: { readonly width?: number; readonly heigh
 };
 
 export class DurableImages extends AttachmentStore {
-  readonly imageLimits = inputLimits;
+  readonly imageLimits: typeof inputLimits;
 
   private readonly storage: Omit<DeepSeekStorage, "setAlarm">;
   private readonly session: string;
@@ -60,15 +62,20 @@ export class DurableImages extends AttachmentStore {
     storage: Omit<DeepSeekStorage, "setAlarm">,
     session: string,
     images: DeepSeekImagesBinding,
+    maxInputImages = inputLimits.maxImagesPerMessage,
   ) {
     super(context);
+    if (!Number.isSafeInteger(maxInputImages) || maxInputImages < 1 || maxInputImages > maxHostImageCount) {
+      throw new RangeError(`maxInputImages must be between 1 and ${maxHostImageCount}.`);
+    }
+    this.imageLimits = { ...inputLimits, maxImagesPerMessage: maxInputImages };
     this.storage = storage;
     this.session = session;
     this.images = images;
   }
 
   async admit(inputs: ReadonlyArray<DeepSeekImageInput>, signal: AbortSignal) {
-    if (inputs.length > inputLimits.maxImagesPerMessage ||
+    if (inputs.length > this.imageLimits.maxImagesPerMessage ||
         inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) {
       throw invalidImage("The image batch exceeds the DeepSeek input limit.");
     }
@@ -151,9 +158,20 @@ export class DurableImages extends AttachmentStore {
   override async saveImages(inputs: readonly SaveImageAttachment[]) {
     this.validateImageBatch(inputs);
     const signal = this.admission;
-    const entries = await Promise.all(inputs.map((input) => this.prepare(input, signal)));
-    signal?.throwIfAborted();
-    this.validateImageBatch(entries.map(({ data }) => ({ data, mediaType: jpeg })));
+    const entries: StoredImageAttachment[] = [];
+    let preparedBytes = 0;
+    for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
+      signal?.throwIfAborted();
+      const prepared = await Promise.all(
+        inputs.slice(offset, offset + preparationConcurrency).map((input) => this.prepare(input, signal)),
+      );
+      signal?.throwIfAborted();
+      preparedBytes += prepared.reduce((bytes, { data }) => bytes + data.length, 0);
+      if (preparedBytes > this.imageLimits.maxMessageImageBytes) {
+        throw invalidImage("The prepared images exceed the DeepSeek input limit.");
+      }
+      entries.push(...prepared);
+    }
     this.storage.transactionSync(() => {
       for (const entry of entries) {
         this.storage.kv.put(this.key(entry.ref.attachmentId), entry);

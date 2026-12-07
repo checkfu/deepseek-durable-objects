@@ -217,7 +217,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   await host.plugin(durableSessionLog(storage));
   const images = options.imagesBinding === undefined
     ? undefined
-    : new DurableImages(host, storage, options.sessionId, options.imagesBinding);
+    : new DurableImages(host, storage, options.sessionId, options.imagesBinding, options.maxInputImages);
   const connection = resolveAdapterOptions({
     baseURL: baseUrl,
     defaultContextWindow: contextWindow,
