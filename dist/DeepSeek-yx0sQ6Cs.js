@@ -18582,7 +18582,16 @@ const openDeepSeekSession = async (options) => {
 		}
 	}
 	const adapter = new MeteredAdapter({
-		options: () => connection,
+		options: () => {
+			const reasoningEffort = current?.request.reasoningEffort;
+			return reasoningEffort === void 0 ? connection : {
+				...connection,
+				defaults: {
+					...connection.defaults,
+					reasoningEffort
+				}
+			};
+		},
 		resolveFiles: () => new DeepSeekFileStore({ fetch }),
 		resolveAuth: async () => ({ headers: provider === "openrouter" ? { authorization: `Bearer ${options.apiKey ?? ""}` } : { "x-api-key": options.apiKey ?? "" } }),
 		resolveUserId: () => anonymousId,
