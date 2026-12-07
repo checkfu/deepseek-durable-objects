@@ -7,6 +7,7 @@ export interface ParkedTools<Action> {
   readonly cancelledTools?: ParkedTools<Action>["tools"];
   readonly tools: ReadonlyArray<{
     readonly call: DeepSeekToolCall;
+    readonly sequence?: number;
     readonly action: Action | null;
     readonly outcome?: Extract<DeepSeekToolOutcome<never>, { kind: "result" }>;
   }>;
@@ -16,11 +17,12 @@ export const parkedModelCalls = <Action>(
   events: ReadonlyArray<SessionEvent>,
   parked: ParkedTools<Action>,
 ): ReadonlyArray<SessionEvent<"tool/call">> =>
-  parked.tools.map(({ call }) => {
+  parked.tools.map(({ call, sequence }) => {
     const modelCall = events.findLast(
       (event) =>
         event.seq >= parked.start &&
         event.type === "tool/call" &&
+        (sequence === undefined || event.seq === sequence) &&
         event.data.callId === call.id &&
         event.data.name === call.name,
     );

@@ -93,6 +93,7 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
       request: Request,
       call: DeepSeekToolCall,
       signal: AbortSignal,
+      context: { readonly sequence: number },
     ) => Promise<DeepSeekToolOutcome<Action>>;
   };
   readonly startPreview?: (operationId: string, timestamp: number) => Preview | undefined;

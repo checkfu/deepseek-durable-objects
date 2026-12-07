@@ -98,7 +98,9 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
     readonly waitingForTool?: string;
     readonly tools: {
         readonly list: (request: Request, signal: AbortSignal) => Promise<ReadonlyArray<DeepSeekTool>>;
-        readonly call: (request: Request, call: DeepSeekToolCall, signal: AbortSignal) => Promise<DeepSeekToolOutcome<Action>>;
+        readonly call: (request: Request, call: DeepSeekToolCall, signal: AbortSignal, context: {
+            readonly sequence: number;
+        }) => Promise<DeepSeekToolOutcome<Action>>;
     };
     readonly startPreview?: (operationId: string, timestamp: number) => Preview | undefined;
     readonly apiKey: string | null;
