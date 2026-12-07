@@ -1,19 +1,17 @@
 import { createParser } from "eventsource-parser";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import { isJsonObject, parseJsonObject } from "./Json.ts";
+import type { Json, JsonObject } from "./Json.ts";
 
 const MAX_MESSAGES_EVENT_BYTES = 8 * 1024 * 1024;
 
-const isObject: (value: unknown) => value is Schema.JsonObject = Schema.is(Schema.JsonObject);
-const decodeObject = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.JsonObject));
-const withField = (object: Schema.JsonObject, key: string, value: Schema.Json): Schema.JsonObject =>
+const withField = (object: JsonObject, key: string, value: Json): JsonObject =>
   Object.fromEntries([...Object.entries(object), [key, value]]);
 
 export const openRouterMessagesInit = (input: RequestInit): RequestInit => {
   if (typeof input.body !== "string") {
     throw new TypeError("The DeepSeek SDK must send a JSON Messages request.");
   }
-  const payload = Option.getOrUndefined(decodeObject(input.body));
+  const payload = parseJsonObject(input.body);
   if (payload === undefined) {
     throw new TypeError("The DeepSeek SDK sent an invalid Messages request.");
   }
@@ -21,7 +19,7 @@ export const openRouterMessagesInit = (input: RequestInit): RequestInit => {
   const headers = new Headers(input.headers);
   headers.delete("x-deepseek-harness-user-id");
   headers.delete("x-deepseek-harness-session-id");
-  if (!isObject(thinking) || thinking["type"] !== "enabled") {
+  if (!isJsonObject(thinking) || thinking["type"] !== "enabled") {
     return { ...input, headers };
   }
   headers.delete("content-length");
@@ -34,17 +32,17 @@ export const openRouterMessagesInit = (input: RequestInit): RequestInit => {
 };
 
 const normalizedData = (data: string): string => {
-  const event = Option.getOrUndefined(decodeObject(data));
+  const event = parseJsonObject(data);
   const kind = event?.["type"];
   if (event === undefined || (kind !== "message_start" && kind !== "message_delta")) {
     return data;
   }
   const parent = kind === "message_start" ? event["message"] : event;
-  if (!isObject(parent)) {
+  if (!isJsonObject(parent)) {
     return data;
   }
   const usage = parent["usage"];
-  if (!isObject(usage)) {
+  if (!isJsonObject(usage)) {
     return data;
   }
   const cacheRead = usage["cache_read_input_tokens"];

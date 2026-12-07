@@ -21,7 +21,7 @@ import SessionProjection from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
-import * as Schema from "effect/Schema";
+import { decodeJsonObject } from "./Json.ts";
 import { latestSegment, omitUnpublishedTurns, operationStart, segmentEvents } from "./History.ts";
 import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts";
 import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
@@ -30,7 +30,7 @@ import { durableSessionLog } from "./SessionLog.ts";
 import { fetch as workerdFetch, withDeepSeekDispatch } from "./WorkerdTransport.ts";
 import type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 
-export type { StreamChunk } from "@deepseek-ai/dsh-llm";
+export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
 export type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 
@@ -41,8 +41,6 @@ type DeepSeekAnonymousId = ReturnType<
 >;
 const isDeepSeekAnonymousId = (value: unknown): value is DeepSeekAnonymousId =>
   typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(value);
-
-const decodeJsonObject = Schema.decodeUnknownSync(Schema.JsonObject);
 
 const defaultProviderBaseUrl = (provider: string): string => {
   switch (provider) {
@@ -156,12 +154,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     throw new Error("DeepSeek requires a valid anonymous client identifier.");
   }
   storage.kv.put("dsh-anonymous", anonymousId);
+  type RecordNativeStream = (chunks: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>;
   let current:
     | {
         readonly request: Request;
         readonly handle: AgentHandle;
         readonly start: number;
-        readonly recordStream: (chunks: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>;
+        readonly recordStream: RecordNativeStream;
       }
     | undefined;
   const scopedStream = async function* (
@@ -423,13 +422,15 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   ) => {
     const active = () => current?.request === request;
     const openRequestObserver = options.modelRequests?.(request, active);
+    // The legacy transformer uses the public wire shape. Upstream brands do not exist at runtime.
+    const legacy = options.recordRequests?.(request, active) as RecordNativeStream | undefined;
     current = {
       request,
       handle,
       start: segment.start,
-      recordStream:
-        options.recordRequests?.(request, active) ??
-        ((chunks) => scopedStream(chunks, openRequestObserver?.())),
+      recordStream: legacy === undefined
+        ? (chunks) => scopedStream(chunks, openRequestObserver?.())
+        : (chunks) => scopedStream(legacy(chunks), undefined),
     };
     try {
       handle.agent.followup(message);

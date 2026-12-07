@@ -133,6 +133,8 @@ it.each([
       expect(dispatches).toEqual([target]);
       expect(initial).toEqual(expected);
       expect(requests).toHaveLength(1);
+      const firstAccounting = await worker.dispatchFetch("http://example.test/accounting");
+      expect(await firstAccounting.json()).toMatchObject({ dispatches: 1 });
 
       await worker.dispose();
       worker = open();
@@ -148,7 +150,7 @@ it.each([
       });
       expect(requests).toHaveLength(2);
       const accounting = await worker.dispatchFetch("http://example.test/accounting");
-      expect(await accounting.json()).toEqual({ closed: true, outputTokens: 7 });
+      expect(await accounting.json()).toEqual({ dispatches: 2, closed: true, outputTokens: 7 });
       expect(dispatches).toEqual([target, target]);
       for (const request of requests) {
         expect(JSON.parse(request)).toMatchObject({

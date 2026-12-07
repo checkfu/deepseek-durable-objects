@@ -1,5 +1,5 @@
-import type { StreamChunk } from "@deepseek-ai/dsh-llm";
-import type * as Schema from "effect/Schema";
+import type { StreamChunk } from "./StreamChunk.ts";
+import type { JsonObject } from "./Json.ts";
 import type { DeepSeekStorage } from "./Storage.ts";
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts";
 export interface DeepSeekTurn {
@@ -24,7 +24,7 @@ interface DeepSeekTool {
 export interface DeepSeekToolCall {
     readonly id: string;
     readonly name: string;
-    readonly arguments: Schema.JsonObject;
+    readonly arguments: JsonObject;
 }
 type DeepSeekToolOutcome<Action> = {
     readonly kind: "result";

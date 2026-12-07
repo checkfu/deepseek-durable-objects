@@ -1,5 +1,5 @@
 import type { DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
-export type { StreamChunk } from "@deepseek-ai/dsh-llm";
+export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
 export type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 export declare const openDeepSeekSession: <Request extends DeepSeekTurn, Action extends object>(options: DeepSeekSessionOptions<Request, Action>) => Promise<{

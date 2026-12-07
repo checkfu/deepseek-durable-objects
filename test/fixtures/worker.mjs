@@ -31,6 +31,7 @@ export class Session extends DurableObject {
       modelRequests: (_request, active) => () => ({
         dispatch: async (send) => {
           if (!active()) throw new Error("The test no longer owns the provider request.");
+          storage.kv.put("dispatches", (storage.kv.get("dispatches") ?? 0) + 1);
           return send();
         },
         onChunk: async (chunk) => {
@@ -61,6 +62,7 @@ export class Session extends DurableObject {
       : turn;
     if (path === "/accounting") {
       return Response.json({
+        dispatches: storage.kv.get("dispatches"),
         closed: storage.kv.get("stream-closed"),
         outputTokens: storage.kv.get("usage-seen"),
       });
