@@ -48,6 +48,8 @@ const emptyUsage = {
 
 it.each([
   { name: "parked tool", answer: confirm, route: hostRoute },
+  { name: "parked tool with opted-in reasoning", answer: confirm, route: hostRoute, includeReasoning: true },
+  { name: "parked tool with reasoning omitted by default", answer: confirm, route: hostRoute, includeReasoning: false },
   { name: "cancellation of a parked tool", answer: confirm, route: hostRoute, cancelAfterPark: true },
   {
     name: "two tools when a restart cuts off a resumed call",
@@ -88,6 +90,8 @@ it.each([
     const { answer, route } = scenario;
     const continuation = "continuation" in scenario ? scenario.continuation : undefined;
     const crashDuringResume = "crashDuringResume" in scenario;
+    const withReasoning = "includeReasoning" in scenario;
+    const includeReasoning = withReasoning && scenario.includeReasoning;
     const compatibilityDate = "2026-11-17";
     const compatibilityFlags = ["nodejs_compat"];
     const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
@@ -119,6 +123,7 @@ it.each([
             durableObjects: { SESSION: { className: "Session", useSQLite: true } },
             bindings: {
               MULTI_TOOLS: crashDuringResume,
+              INCLUDE_REASONING: includeReasoning,
               PROVIDER_ROUTE: {
                 provider: route.provider,
                 baseUrl: route.baseUrl,
@@ -145,7 +150,12 @@ it.each([
               }
               return scriptedMessage(
                 requests.length,
-                requests.length === 1 ? answer : { text: "Continuation received." },
+                requests.length === 1
+                  ? { ...answer, ...(withReasoning ? { reasoning: "Need confirmation." } : {}) }
+                  : {
+                      text: "Continuation received.",
+                      ...(withReasoning && requests.length === 2 ? { reasoning: "Confirmation received." } : {}),
+                    },
               );
             },
           }),
@@ -245,6 +255,15 @@ it.each([
           usage: normalUsage,
           totalUsage: { input_tokens: parked ? 38 : 19, output_tokens: parked ? 14 : 7 },
         });
+        if (includeReasoning) {
+          expect(final).toHaveProperty("reasoningText", "Need confirmation.\nConfirmation received.");
+          await worker.dispose();
+          worker = open();
+          const reread = await worker.dispatchFetch("http://example.test/");
+          expect(await reread.json()).toEqual(final);
+        } else {
+          expect(final).not.toHaveProperty("reasoningText");
+        }
       }
       expect(requests).toHaveLength(2);
       const accounting = await worker.dispatchFetch("http://example.test/accounting");
@@ -263,6 +282,13 @@ it.each([
         expect(requests[1]).not.toContain("Unreviewed provider text.");
         expect(requests[1]).not.toContain("Untrusted provider explanation.");
         expect(requests[1]).not.toContain("toolu_confirmation");
+      }
+      if (includeReasoning) {
+        const next = await worker.dispatchFetch("http://example.test/followup", { method: "POST" });
+        const nextOutcome = await next.json();
+        expect(nextOutcome).toMatchObject({ kind: "finished", text: "Continuation received." });
+        expect(nextOutcome).not.toHaveProperty("reasoningText");
+        expect(requests).toHaveLength(3);
       }
     } finally {
       await worker?.dispose();
