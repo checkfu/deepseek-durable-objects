@@ -33,4 +33,6 @@ Deploy with plain Wrangler. The [approval starter](examples/harness-worker/) inc
 
 This release supports one session per object. It uses the experimental Cloudflare Agents harness interface. [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) · [OpenCode](https://developers.cloudflare.com/agents/harnesses/opencode/)
 
+Reset the session before changing its provider or model, or start a different Durable Object.
+
 Engine-only consumers can use [`/engine`](docs/ENGINE.md) on Node 22.18+ or Workers. To develop, run `bun install --frozen-lockfile` and `bun run verify`.

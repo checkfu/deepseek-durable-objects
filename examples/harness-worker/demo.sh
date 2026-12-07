@@ -4,6 +4,10 @@ set -euo pipefail
 : "${WORKER_NAME:?Set WORKER_NAME to the example Worker you deployed.}"
 : "${WORKER_URL:?Set WORKER_URL to the Worker origin.}"
 : "${SESSION_TOKEN:?Set SESSION_TOKEN for that Worker.}"
+if [[ "$WORKER_URL" != https://* ]]; then
+  echo 'Use the deployed Worker HTTPS origin.' >&2
+  exit 1
+fi
 if [[ ! "$SESSION_TOKEN" =~ ^[a-zA-Z0-9._~-]+$ ]]; then
   echo 'Use an alphanumeric or URL-safe session token.' >&2
   exit 1
@@ -13,7 +17,7 @@ session="demo-$(node -p 'crypto.randomUUID()')"
 url="${WORKER_URL%/}/$session"
 call() {
   printf 'header = "Authorization: Bearer %s"\n' "$SESSION_TOKEN" |
-    curl --silent --show-error --fail-with-body --config - "$@"
+    curl --disable --silent --show-error --fail-with-body --config - "$@"
 }
 
 call -X POST --data 'Use the refund tool to record $42 for order 8841.' "$url/turns/first" >/dev/null

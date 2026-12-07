@@ -6,13 +6,16 @@ interface Env {
   SUPPORT: DurableObjectNamespace<Support>;
   SESSION_TOKEN?: string;
   DEEPSEEK_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
   DEEPSEEK_PROVIDER?: "deepseek" | "openrouter";
   DEEPSEEK_MODEL?: string;
 }
 
 export class Support extends DurableObject<Env> {
   harness = new DeepSeekHarness({
-    apiKey: this.env.DEEPSEEK_API_KEY ?? null,
+    apiKey: (this.env.DEEPSEEK_PROVIDER === "openrouter"
+      ? this.env.OPENROUTER_API_KEY
+      : this.env.DEEPSEEK_API_KEY) ?? null,
     provider: this.env.DEEPSEEK_PROVIDER ?? "deepseek",
     model: this.env.DEEPSEEK_MODEL ?? "deepseek-flash",
     tools: {
@@ -47,9 +50,12 @@ export class Support extends DurableObject<Env> {
       return new Response("Invalid operation or approval ID.", { status: 400 });
     }
     if (resource === "turns" && id !== undefined) {
+      if (id.length === 0 || id.length > 512) return new Response("Invalid operation ID.", { status: 400 });
       if (request.method === "GET") return Response.json(await this.harness.wait(id, request.signal));
       if (request.method === "POST") {
-        return Response.json(await this.harness.submit(await request.text(), { operationId: id }), { status: 202 });
+        const text = await request.text();
+        if (!text.trim()) return new Response("Enter a prompt.", { status: 400 });
+        return Response.json(await this.harness.submit(text, { operationId: id }), { status: 202 });
       }
     }
     if (resource === "approvals") {
@@ -57,7 +63,8 @@ export class Support extends DurableObject<Env> {
         return Response.json(await this.harness.pendingApprovals());
       }
       if (id !== undefined && request.method === "POST") {
-        const input = await request.json();
+        if (id.length === 0) return new Response("Invalid approval ID.", { status: 400 });
+        const input = await request.json().catch(() => null);
         if (typeof input !== "object" || input === null || !("approved" in input) || typeof input.approved !== "boolean") {
           return new Response("Supply an approved boolean.", { status: 400 });
         }
@@ -66,7 +73,7 @@ export class Support extends DurableObject<Env> {
         });
       }
     }
-    if (resource === "stats" && request.method === "GET") {
+    if (resource === "stats" && id === undefined && request.method === "GET") {
       return Response.json({ modelRequests: this.ctx.storage.kv.get<number>("demo:model-requests") ?? 0 });
     }
     return new Response("Not found.", { status: 404 });

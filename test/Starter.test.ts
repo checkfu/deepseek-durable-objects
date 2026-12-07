@@ -214,6 +214,12 @@ it("runs a packed approval Worker in plain Wrangler and keeps approval after res
     await worker.dispose();
     worker = open(true);
     expect((await send("turns/first", "Please record a refund for order 8841.", false)).status).toBe(401);
+    expect((await send("turns/first", " ")).status).toBe(400);
+    expect((await send("turns/", "Please refund.")).status).toBe(400);
+    expect((await send(`turns/${"x".repeat(513)}`, "Please refund.")).status).toBe(400);
+    expect((await send("approvals/malformed", "{")).status).toBe(400);
+    expect((await send("stats/extra")).status).toBe(404);
+    expect(requests).toHaveLength(0);
     expect((await send("turns/first", "Please record a refund for order 8841.")).status).toBe(202);
     expect(await (await send("turns/first")).json()).toMatchObject({ status: "unanswered", reason: "awaiting_approval" });
     const decisions = await (await send("approvals")).json() as Array<{ approvalId: string }>;
@@ -228,6 +234,11 @@ it("runs a packed approval Worker in plain Wrangler and keeps approval after res
     const { operationId } = await approved.json() as { operationId: string };
     expect(await (await send(`turns/${operationId}`)).json()).toMatchObject({
       status: "done", text: "The simulated refund was recorded.",
+    });
+    const stale = await send(`approvals/${encodeURIComponent(decisions[0]!.approvalId)}`, '{"approved":true}');
+    const { operationId: staleId } = await stale.json() as { operationId: string };
+    expect(await (await send(`turns/${staleId}`)).json()).toMatchObject({
+      status: "unanswered", reason: "no_pending_approval",
     });
     expect(requests).toHaveLength(2);
     expect(requests[1]).toContain("Recorded a sample refund of $42 for order 8841.");

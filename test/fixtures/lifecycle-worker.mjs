@@ -4,8 +4,9 @@ import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects";
 
 export class Agent extends DurableObject {
   harness = new DeepSeekHarness({
-    apiKey: this.env.MISSING_KEY ? undefined : "fixture",
-    model: "deepseek-flash",
+    apiKey: this.env.MISSING_KEY ? undefined : this.env.PROVIDER === "openrouter" ? "router-fixture" : "fixture",
+    provider: this.env.PROVIDER,
+    model: this.env.PROVIDER === "openrouter" ? "deepseek/deepseek-v4-flash" : "deepseek-flash",
     baseUrl: "https://provider.invalid",
     busy: this.env.BUSY,
     tools: Object.fromEntries(["refund", "review"].map((name) => [name, {
