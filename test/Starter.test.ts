@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { access, cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const wrangler = join(dirname(require.resolve("wrangler/package.json")), "bin/wrangler.js");
 const tsc = join(dirname(require.resolve("typescript/package.json")), "bin/tsc");
 
-const build = async (directory: string) => {
+const build = async (directory: string, maximumBytes = 600_000) => {
   const outdir = join(directory, "build");
   execFileSync(process.execPath, [wrangler, "deploy", "--dry-run", "--minify", "--outdir", outdir], {
     cwd: directory,
@@ -23,8 +23,23 @@ const build = async (directory: string) => {
   const modules = (await readdir(outdir)).filter((file) => /\.m?js$/u.test(file));
   expect(modules).toHaveLength(1);
   const script = join(outdir, modules[0]!);
-  expect((await stat(script)).size).toBeLessThanOrEqual(600_000);
+  expect((await stat(script)).size).toBeLessThanOrEqual(maximumBytes);
   return script;
+};
+
+const install = async (root: string, consumer: string) => {
+  const tarball = execFileSync(
+    "bun",
+    ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", consumer],
+    { cwd: root, encoding: "utf8" },
+  ).trim();
+  expect((await stat(tarball)).size).toBeLessThanOrEqual(300 * 1024);
+  execFileSync(
+    "npm",
+    ["install", "--ignore-scripts", "--strict-peer-deps", "--offline", "--no-audit", "--no-fund", tarball],
+    { cwd: consumer, stdio: "pipe", timeout: 90_000 },
+  );
+  await expect(access(join(consumer, "node_modules/@deepseek-ai"))).rejects.toMatchObject({ code: "ENOENT" });
 };
 
 it("recovers the installed Worker starter by alarm without a second model request", async () => {
@@ -32,27 +47,7 @@ it("recovers the installed Worker starter by alarm without a second model reques
   const consumer = await mkdtemp(join(tmpdir(), "deepseek-starter-"));
   let worker: Miniflare | undefined;
   try {
-    const tarball = execFileSync(
-      "bun",
-      ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", consumer],
-      { cwd: root, encoding: "utf8" },
-    ).trim();
-    expect((await stat(tarball)).size).toBeLessThanOrEqual(300 * 1024);
-    execFileSync(
-      "npm",
-      [
-        "install",
-        "--ignore-scripts",
-        "--strict-peer-deps",
-        "--offline",
-        "--no-audit",
-        "--no-fund",
-        tarball,
-
-      ],
-      { cwd: consumer, stdio: "pipe", timeout: 90_000 },
-    );
-    await expect(access(join(consumer, "node_modules/@deepseek-ai"))).rejects.toMatchObject({ code: "ENOENT" });
+    await install(root, consumer);
     const example = join(consumer, "worker");
     await cp(join(consumer, "node_modules/@checkfu/deepseek-durable-objects/examples/worker"), example, {
       recursive: true,
@@ -173,3 +168,72 @@ it("recovers the installed Worker starter by alarm without a second model reques
     await rm(consumer, { recursive: true, force: true });
   }
 }, 150_000);
+
+it("runs a packed approval Worker in plain Wrangler and keeps approval after restart", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const consumer = await mkdtemp(join(tmpdir(), "deepseek-approval-starter-"));
+  let worker: Miniflare | undefined;
+  try {
+    await install(root, consumer);
+    await symlink(join(root, "node_modules/agents"), join(consumer, "node_modules/agents"), "dir");
+    const example = join(consumer, "worker");
+    await cp(join(consumer, "node_modules/@checkfu/deepseek-durable-objects/examples/harness-worker"), example, {
+      recursive: true,
+    });
+    const script = await build(example, 900_000);
+    const config = JSON.parse(await readFile(join(example, "wrangler.jsonc"), "utf8"));
+    const requests: string[] = [];
+    const open = (authenticated: boolean) => new Miniflare(convertV4MiniflareOptions({
+      modulesRoot: example,
+      modules: [{ type: "ESModule", path: script }],
+      compatibilityDate: config.compatibility_date,
+      compatibilityFlags: config.compatibility_flags,
+      durableObjects: { SUPPORT: { className: config.migrations[0].new_sqlite_classes[0], useSQLite: true } },
+      resourcePersistencePath: join(consumer, "storage"),
+      bindings: { DEEPSEEK_API_KEY: "fixture", ...(authenticated ? { SESSION_TOKEN: "fixture-token" } : {}) },
+      outboundService: async (request) => {
+        expect(request.url).toBe("https://api.deepseek.com/anthropic/v1/messages");
+        requests.push(await request.text());
+        if (requests.length !== 1) return scriptedMessage(2, { text: "The simulated refund was recorded." });
+        const response = scriptedMessage(1, { tool: "refund" });
+        const argumentsJson = JSON.stringify(JSON.stringify({ orderId: "8841", amount: 42 }));
+        const body = (await response.text()).replace('"partial_json":"{}"', '"partial_json":' + argumentsJson);
+        return new Response(body, { headers: response.headers });
+      },
+    }));
+    const send = (path: string, body?: string, auth = true) => worker!.dispatchFetch(
+      `http://example.test/refunds/${path}`,
+      {
+        ...(body === undefined ? {} : { method: "POST", body }),
+        headers: auth ? { authorization: "Bearer fixture-token" } : {},
+      },
+    );
+    worker = open(false);
+    expect((await send("turns/first", "Please record a refund for order 8841.")).status).toBe(401);
+    expect(requests).toHaveLength(0);
+    await worker.dispose();
+    worker = open(true);
+    expect((await send("turns/first", "Please record a refund for order 8841.", false)).status).toBe(401);
+    expect((await send("turns/first", "Please record a refund for order 8841.")).status).toBe(202);
+    expect(await (await send("turns/first")).json()).toMatchObject({ status: "unanswered", reason: "awaiting_approval" });
+    const decisions = await (await send("approvals")).json() as Array<{ approvalId: string }>;
+    expect(decisions).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(await (await send("stats")).json()).toEqual({ modelRequests: 1 });
+    await worker.dispose();
+    worker = open(true);
+    expect(await (await send("approvals")).json()).toEqual(decisions);
+    const approved = await send(`approvals/${encodeURIComponent(decisions[0]!.approvalId)}`, '{"approved":true}');
+    expect(approved.status).toBe(202);
+    const { operationId } = await approved.json() as { operationId: string };
+    expect(await (await send(`turns/${operationId}`)).json()).toMatchObject({
+      status: "done", text: "The simulated refund was recorded.",
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toContain("Recorded a sample refund of $42 for order 8841.");
+    expect(await (await send("stats")).json()).toEqual({ modelRequests: 2 });
+  } finally {
+    await worker?.dispose();
+    await rm(consumer, { recursive: true, force: true });
+  }
+}, 60_000);
