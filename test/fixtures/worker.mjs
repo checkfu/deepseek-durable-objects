@@ -77,6 +77,9 @@ export class Session extends DurableObject {
     if (path === "/crash" && request.method === "POST" && this.env.MULTI_TOOLS) {
       this.ctx.abort("Stop the isolated tool fixture.");
     }
+    if (path === "/cancel" && request.method === "POST") {
+      return Response.json(await runtime.cancel(turn.operationId));
+    }
     const input = path === "/followup"
       ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
       : turn;

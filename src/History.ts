@@ -13,6 +13,7 @@ export type DeepSeekOperation =
   | number
   | (DeepSeekSegment & {
       readonly continuations?: ReadonlyArray<DeepSeekSegment>;
+      readonly cancelledSession?: string;
     });
 
 export const latestSegment = (operation: DeepSeekOperation): number | DeepSeekSegment =>

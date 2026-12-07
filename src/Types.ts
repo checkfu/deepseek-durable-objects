@@ -65,7 +65,7 @@ export type DeepSeekTurnOutcome<Action> =
   | { readonly kind: "refused"; readonly text: string; readonly usage: Usage; readonly totalUsage: Usage }
   | { readonly kind: "paused"; readonly calls: ReadonlyArray<Action>; readonly usage: Usage; readonly totalUsage: Usage }
   | { readonly kind: "failed"; readonly usage?: Usage; readonly totalUsage: Usage; readonly error: DeepSeekFailure }
-  | { readonly kind: "interrupted"; readonly cause: "aborted" | "restarted"; readonly partialText?: string }
+  | { readonly kind: "interrupted"; readonly cause: "aborted" | "restarted" | "cancelled"; readonly partialText?: string }
   | { readonly kind: "missing-credentials" };
 
 export interface DeepSeekRequestObserver {
@@ -83,6 +83,7 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
   readonly system?: string | null;
   readonly maxTokens?: number;
   readonly contextWindow?: number;
+  readonly whenParked?: "bypass" | "reject";
   readonly publishedSeed?: ReadonlyArray<TranscriptTurn>;
   readonly systemInstructions?: string;
   readonly waitingForTool?: string;
