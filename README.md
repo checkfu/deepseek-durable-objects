@@ -8,6 +8,10 @@ Run a DeepSeek agent loop inside a SQLite-backed Cloudflare Durable Object. The 
 npm install @checkfu/deepseek-durable-objects
 ```
 
+Install `agents@^0.35.0` alongside the package to use `DeepSeekHarness` with the Cloudflare Agents Lifecycle. Engine-only consumers can use the `/engine` entry point on Node or Workers.
+
+`DeepSeekHarness` journals each tool attempt before execution. A started parked tool runs again only if its original and current configurations both allow safe replay. A hard restart reports an interrupted model request without sending it again. Pass the supplied `AbortSignal` through tool calls. An uncooperative callback can hold the queue until it returns.
+
 ## Use with a Worker
 
 Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects/engine`. Keep one live runtime per Durable Object session. Pass the object's SQLite storage, a stable session ID, the initial model configuration, and a tool host. Keep the provider and model pinned for that runtime.

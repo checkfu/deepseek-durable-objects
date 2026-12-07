@@ -71,8 +71,13 @@ const writeLicenses = async (outputs) => {
   const licenses = await Promise.all([...directories].map(async (directory) => {
     const manifest = JSON.parse(await readFile(resolve(directory, "package.json"), "utf8"));
     const file = (await readdir(directory)).find((name) => /^licen[cs]e(?:\.\w+)?$/iu.test(name));
-    if (file === undefined) throw new Error(`Missing bundled license for ${manifest.name}.`);
-    const license = await readFile(resolve(directory, file), "utf8");
+    // The pinned npm archive omits its upstream MIT LICENSE.md.
+    const upstreamLicense = manifest.name === "@cfworker/json-schema" && manifest.version === "4.1.1"
+      ? resolve(root, "scripts/licenses/cfworker-json-schema-4.1.1.md")
+      : undefined;
+    const licensePath = file === undefined ? upstreamLicense : resolve(directory, file);
+    if (licensePath === undefined) throw new Error(`Missing bundled license for ${manifest.name}.`);
+    const license = await readFile(licensePath, "utf8");
     return `## ${manifest.name} ${manifest.version} (${manifest.license})\n\n${license.trim()}\n`;
   }));
   await writeFile(resolve(root, "THIRD_PARTY_LICENSES.md"), `# Third-party licenses\n\n${licenses.sort().join("\n")}`);
@@ -87,12 +92,12 @@ try {
   });
   if (await compiler.exited !== 0) throw new Error("DeepSeek declaration emit failed.");
   const runtime = await writeBundle(inputs, [deepSeekTransport], (id) =>
-    id !== "node:module" && id.startsWith("node:"),
+    (id !== "node:module" && id.startsWith("node:")) || id === "agents" || id.startsWith("agents/"),
   );
   if (!resolvedManifest || !scopedProvider) {
     throw new Error("The installed DeepSeek packages no longer match their transport integration.");
   }
-  for (const name of [...entries, "Json", "Storage", "StreamChunk", "Types"]) {
+  for (const name of [...entries, "Harness", "HarnessTypes", "Json", "Storage", "StreamChunk", "Types"]) {
     await copyFile(resolve(declarations, `${name}.d.ts`), resolve(dist, `${name}.d.ts`));
   }
   await writeLicenses(runtime);

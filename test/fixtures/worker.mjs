@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects";
+import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects/engine";
 
 const firstTurn = {
   operationId: "turn:1",

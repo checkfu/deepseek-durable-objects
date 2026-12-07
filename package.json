@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
+    "@cfworker/json-schema": "4.1.1",
     "@deepseek-ai/cordis": "4.1.0",
     "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",
@@ -53,6 +54,7 @@
     "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@types/node": "26.6.6",
+    "agents": "0.35.0",
     "eventsource-parser": "3.1.1",
     "miniflare": "5.20261117.0-beta",
     "rolldown": "1.2.16",
@@ -64,6 +66,12 @@
   },
   "engines": {
     "node": ">=22.18.0"
+  },
+  "peerDependencies": {
+    "agents": "^0.35.0"
+  },
+  "peerDependenciesMeta": {
+    "agents": { "optional": true }
   },
   "packageManager": "bun@1.4.2"
 }

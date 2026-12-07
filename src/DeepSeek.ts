@@ -213,9 +213,15 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         readonly request: Request;
         readonly handle: AgentHandle;
         readonly start: number;
+        readonly toolSequences: Map<string, number>;
         readonly recordStream: RecordNativeStream;
       }
     | undefined;
+  host.on("session/event", (session, event) => {
+    if (current?.handle.agent.session === session && event.type === "tool/call") {
+      current.toolSequences.set(event.data.callId, event.seq);
+    }
+  });
   const scopedStream = async function* (
     source: AsyncIterable<StreamChunk>,
     observer: DeepSeekRequestObserver | undefined,
@@ -353,14 +359,18 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
               name: tool.name,
               arguments: decodeJsonObject(input),
             };
+            const sequence = active.toolSequences.get(call.id);
+            if (sequence === undefined) {
+              throw new Error("A DeepSeek tool has no native call event.");
+            }
             // Persist the native assistant and tool call before the host can act on it.
             await log.flush();
-            const outcome = await options.tools.call(request, call, execution.signal);
+            const outcome = await options.tools.call(request, call, execution.signal, { sequence });
             if (outcome.kind === "paused") {
               const parked = readParked(request.operationId);
               storage.kv.put(parkedKey(request.operationId), {
                 start,
-                tools: [...(parked?.tools ?? []), { call, action: outcome.action }],
+                tools: [...(parked?.tools ?? []), { call, sequence, action: outcome.action }],
               } satisfies ParkedTools<Action>);
               execution.concludeTurn();
               return options.waitingForTool ?? "Waiting for the tool result.";
@@ -534,6 +544,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       request,
       handle,
       start: segment.start,
+      toolSequences: new Map(),
       recordStream: legacy === undefined
         ? (chunks) => scopedStream(chunks, openRequestObserver?.())
         : (chunks) => scopedStream(legacy(chunks), undefined),
@@ -557,7 +568,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     const modelCalls = parkedModelCalls(events, parked);
     const results = await Promise.allSettled(parked.tools.map(async (tool, index) => {
       if (tool.outcome !== undefined) return tool.outcome;
-      const outcome = await options.tools.call(request, tool.call, signal);
+      const modelCall = modelCalls[index];
+      if (modelCall === undefined) throw new Error("A parked DeepSeek tool has no native call event.");
+      const outcome = await options.tools.call(request, tool.call, signal, { sequence: modelCall.seq });
       storage.transactionSync(() => {
         const latest = readParked(request.operationId);
         const retained = latest?.tools[index];
@@ -566,8 +579,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         }
         const tools = latest.tools.slice();
         tools[index] = outcome.kind === "paused"
-          ? { call: retained.call, action: outcome.action }
-          : { call: retained.call, action: null, outcome };
+          ? { ...retained, action: outcome.action }
+          : { ...retained, action: null, outcome };
         storage.kv.put(parkedKey(request.operationId), { ...latest, tools });
       });
       return outcome;
