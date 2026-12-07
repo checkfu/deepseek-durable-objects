@@ -18400,12 +18400,12 @@ var DurableImages = class extends AttachmentStore {
 	session;
 	images;
 	admission;
-	constructor(context, storage, session, images, maxInputImages = inputLimits.maxImagesPerMessage) {
+	constructor(context, storage, session, images, maxInputImages = inputLimits.maxImagesPerMessage, maxRetainedImages = maxHostImageCount) {
 		super(context);
 		if (!Number.isSafeInteger(maxInputImages) || maxInputImages < 1 || maxInputImages > maxHostImageCount) throw new RangeError(`maxInputImages must be between 1 and ${maxHostImageCount}.`);
 		this.imageLimits = {
 			...inputLimits,
-			maxImagesPerMessage: maxInputImages
+			maxImagesPerMessage: Math.min(maxInputImages, maxRetainedImages)
 		};
 		this.storage = storage;
 		this.session = session;
@@ -18495,11 +18495,14 @@ var DurableImages = class extends AttachmentStore {
 		let preparedBytes = 0;
 		for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
 			signal?.throwIfAborted();
-			const prepared = await Promise.all(inputs.slice(offset, offset + preparationConcurrency).map((input) => this.prepare(input, signal)));
+			const prepared = await Promise.allSettled(inputs.slice(offset, offset + preparationConcurrency).map((input) => this.prepare(input, signal)));
 			signal?.throwIfAborted();
-			preparedBytes += prepared.reduce((bytes, { data }) => bytes + data.length, 0);
-			if (preparedBytes > this.imageLimits.maxMessageImageBytes) throw invalidImage("The prepared images exceed the DeepSeek input limit.");
-			entries.push(...prepared);
+			for (const result of prepared) {
+				if (result.status === "rejected") throw result.reason;
+				preparedBytes += result.value.data.length;
+				if (preparedBytes > this.imageLimits.maxMessageImageBytes) throw invalidImage("The prepared images exceed the DeepSeek input limit.");
+				entries.push(result.value);
+			}
 		}
 		this.storage.transactionSync(() => {
 			for (const entry of entries) this.storage.kv.put(this.key(entry.ref.attachmentId), entry);
@@ -18966,16 +18969,14 @@ const openDeepSeekSession = async (options) => {
 	await host.plugin(lib_exports);
 	await host.plugin(AgentRegistry);
 	await host.plugin(durableSessionLog(storage));
-	const images = options.imagesBinding === void 0 ? void 0 : new DurableImages(host, storage, options.sessionId, options.imagesBinding, options.maxInputImages);
+	const images = options.imagesBinding === void 0 ? void 0 : new DurableImages(host, storage, options.sessionId, options.imagesBinding, options.maxInputImages, options.maxRetainedImages);
 	const connection = resolveAdapterOptions({
 		baseURL: baseUrl,
 		defaultContextWindow: contextWindow,
 		...options.reasoningEffort === void 0 ? {} : { reasoningEffort: options.reasoningEffort },
 		maxTokens,
-		...options.maxRetainedImages === void 0 ? {} : {
-			maxImagesPerRequest: options.maxRetainedImages,
-			imageOffloadCountQuantum: 1
-		},
+		...options.maxRetainedImages === void 0 ? {} : { maxImagesPerRequest: options.maxRetainedImages },
+		...images === void 0 ? {} : { imageOffloadCountQuantum: 1 },
 		models: [{
 			id: model,
 			inputModalities: images === void 0 ? ["text"] : ["text", "image"],
