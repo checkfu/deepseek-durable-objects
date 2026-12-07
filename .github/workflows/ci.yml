@@ -59,6 +59,7 @@ jobs:
     if: github.ref_type == 'tag' && github.event_name == 'push'
     needs: verify
     runs-on: ubuntu-latest
+    environment: release
     timeout-minutes: 8
     permissions:
       contents: write
@@ -99,6 +100,18 @@ jobs:
           fi
           if [[ "$actual" != "$expected" ]]; then
             echo "The registry did not return the verified archive for $spec" >&2
+            exit 1
+          fi
+          predicate=""
+          for delay in 0 1 2 4 8 16 32; do
+            sleep "$delay"
+            if predicate="$(npm view "$spec" dist.attestations.provenance.predicateType --prefer-online --fetch-retries=0)" &&
+              [[ "$predicate" == "https://slsa.dev/provenance/v1" ]]; then
+              break
+            fi
+          done
+          if [[ "$predicate" != "https://slsa.dev/provenance/v1" ]]; then
+            echo "The registry did not return build provenance for $spec" >&2
             exit 1
           fi
       - name: Create GitHub release

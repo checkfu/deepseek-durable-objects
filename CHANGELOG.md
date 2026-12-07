@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
 - The package root exports the Cloudflare Agents `DeepSeekHarness` capability. Install `agents` to use it. Engine-only consumers should import from `/engine`.
 - Cancel parked operations with `cancel` or `abort`. Set `whenParked: "reject"` to require a parked approval to settle before admitting new turns.
