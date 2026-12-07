@@ -4,6 +4,7 @@ import type { DeepSeekToolCall, DeepSeekToolOutcome } from "./Types.ts";
 
 export interface ParkedTools<Action> {
   readonly start: number;
+  readonly cancelledTools?: ParkedTools<Action>["tools"];
   readonly tools: ReadonlyArray<{
     readonly call: DeepSeekToolCall;
     readonly action: Action | null;

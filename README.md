@@ -24,6 +24,8 @@ Set `recoveryAlarm: false` if your host already schedules recovery. To override 
 
 The engine saves each returned parked-tool result before resuming the model. If a tool is interrupted before it returns, the raw engine may call it again. Hosts should journal dispatch before starting a tool with side effects.
 
+Call `cancel(operationId)` or `abort(operationId)` to stop a running turn or cancel a parked approval. A cancelled parked turn stays in the native log and is hidden from later model requests. Set `whenParked: "reject"` to refuse new turns while a visible approval is waiting.
+
 Deploy with plain Wrangler and `nodejs_compat`. The [Worker starter](examples/worker/README.md) includes a SQLite Durable Object and alarm recovery. The previous `./workerd` plugin remains available for existing builds.
 
 ## Develop

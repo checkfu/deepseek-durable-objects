@@ -16,7 +16,10 @@ const memoryStorage = (): Omit<DeepSeekStorage, "setAlarm"> => {
         rows.set(key, structuredClone(value));
       },
     },
-    list: async () => new Map(),
+    list: async <Value>({ prefix }: { prefix: string }) => new Map(
+      Array.from(rows).filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => [key, structuredClone(value) as Value]),
+    ),
     sync: async () => {},
     transactionSync: (transaction) => transaction(),
   };
@@ -429,3 +432,155 @@ it.each(["before preparation", "during preparation"] as const)(
     expect(requests).toBe(2);
   },
 );
+
+it.each(["idle", "streaming", "resuming", "retrying cleanup"] as const)(
+  "cancels a parked operation while %s",
+  async (boundary) => {
+    const stream = boundary === "streaming";
+    const resume = boundary === "resuming";
+    const interleaved = stream || resume;
+    let approveNext = false;
+    let failProjection = false;
+    const storage = memoryStorage();
+    const guardedStorage = {
+      ...storage,
+      kv: {
+        ...storage.kv,
+        put: <Value>(key: string, value: Value) => {
+          if (failProjection && key.startsWith("dsh-event:")) {
+            failProjection = false;
+            throw new Error("Lost one history write.");
+          }
+          storage.kv.put(key, value);
+        },
+      },
+    };
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const requests: unknown[] = [];
+    const first = { ...firstTurn, text: "A asks for confirmation." };
+    const next = { ...firstTurn, operationId: "next", text: "B asks a new question." };
+    const final = { ...firstTurn, operationId: "final", text: "C asks a final question." };
+    const open = () => openDeepSeekSession({
+      storage: guardedStorage,
+      sessionId: "cancel-parked",
+      first,
+      apiKey: "fixture",
+      baseUrl: "https://provider.invalid",
+      recoveryAlarm: false,
+      fetchUpstream: async (_input, init) => {
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        if (requests.length === 1) return scriptedMessage(1, { tool: "confirm" });
+        if (stream && requests.length === 2) {
+          held.resolve();
+          await release.promise;
+          return scriptedMessage(2, { text: "B was answered." });
+        }
+        if (resume && requests.length === 2) {
+          return scriptedMessage(2, { tools: [{ id: "toolu_second", name: "confirm" }] });
+        }
+        if (resume && requests.length === 3) return scriptedMessage(3, { text: "B was answered." });
+        return scriptedMessage(requests.length, { text: "C was answered." });
+      },
+      tools: {
+        list: async () => [{ name: "confirm", description: "Confirm.", parameters: { type: "object" } }],
+        call: async (request) => {
+          if (approveNext && request.operationId === next.operationId) {
+            held.resolve();
+            await release.promise;
+            return { kind: "result", text: "B confirmed.", isError: false };
+          }
+          return { kind: "paused", action: { name: "confirm" } };
+        },
+      },
+    });
+    const signal = AbortSignal.timeout(10_000);
+    const runtime = await open();
+    await runtime.submit(first, signal);
+    expect(await runtime.settle(first, signal)).toMatchObject({
+      kind: "paused", calls: [{ name: "confirm" }],
+    });
+    let advancing: Promise<void> | undefined;
+    try {
+      if (interleaved) {
+        await runtime.submit(next, signal);
+        if (resume) {
+          expect(await runtime.settle(next, signal)).toMatchObject({ kind: "paused" });
+          approveNext = true;
+          advancing = runtime.submit(next, signal);
+        }
+        await held.promise;
+      }
+      failProjection = boundary === "retrying cleanup";
+      expect(await runtime.abort(first.operationId)).toBe(true);
+      expect(await runtime.cancel(first.operationId)).toBe(false);
+      expect(await runtime.cancel("unrecognized")).toBe(false);
+      expect(requests).toHaveLength(interleaved ? 2 : 1);
+    } finally {
+      release.resolve();
+      await advancing;
+    }
+    if (boundary === "retrying cleanup") {
+      expect(await runtime.settle(first, signal)).toEqual({ kind: "interrupted", cause: "cancelled" });
+    }
+    if (interleaved) {
+      expect(await runtime.settle(next, signal)).toMatchObject({ kind: "finished", text: "B was answered." });
+    }
+    if (resume) {
+      const continued = JSON.stringify(requests[2]);
+      expect(continued).toContain("B confirmed.");
+      expect(continued).not.toContain(first.text);
+      expect(continued).not.toContain("toolu_confirmation");
+    }
+    const interrupted = { kind: "interrupted", cause: "cancelled" };
+    const reopened = await open();
+    expect(await reopened.settle(first, signal)).toEqual(interrupted);
+    await reopened.submit(first, signal);
+    await reopened.submit(final, signal);
+    expect(await reopened.settle(final, signal)).toMatchObject({ kind: "finished", text: "C was answered." });
+    expect(requests).toHaveLength(resume ? 4 : stream ? 3 : 2);
+    const finalRequest = JSON.stringify(requests.at(-1));
+    expect(finalRequest).toContain(final.text);
+    expect(finalRequest).not.toContain(first.text);
+    expect(finalRequest).not.toContain("toolu_confirmation");
+    if (interleaved) {
+      expect(finalRequest).toContain(next.text);
+      expect(finalRequest).toContain("B was answered.");
+    }
+    expect(await (await open()).settle(first, signal)).toEqual(interrupted);
+  },
+);
+
+it("can refuse new work while a visible tool call is parked", async () => {
+  const storage = memoryStorage();
+  let requests = 0;
+  const runtime = await openDeepSeekSession({
+    storage,
+    sessionId: "reject-while-parked",
+    first: firstTurn,
+    apiKey: "fixture",
+    baseUrl: "https://provider.invalid",
+    recoveryAlarm: false,
+    whenParked: "reject",
+    fetchUpstream: async () => {
+      requests++;
+      return scriptedMessage(requests, requests === 1 ? { tool: "confirm" } : { text: "Second turn." });
+    },
+    tools: {
+      list: async () => [{ name: "confirm", description: "Confirm.", parameters: { type: "object" } }],
+      call: async () => ({ kind: "paused", action: { name: "confirm" } }),
+    },
+  });
+  const signal = AbortSignal.timeout(10_000);
+  await runtime.submit(firstTurn, signal);
+  expect(await runtime.settle(firstTurn, signal)).toMatchObject({ kind: "paused" });
+  const next = { ...firstTurn, operationId: "next", text: "Another turn." };
+  await expect(runtime.submit(next, signal)).rejects.toHaveProperty("name", "DeepSeekBusy");
+  expect(await runtime.settle(next, signal)).toBeNull();
+  expect(requests).toBe(1);
+  const bypass = { ...next, unpublishedOperationIds: [firstTurn.operationId] };
+  await runtime.submit(bypass, signal);
+  expect(await runtime.settle(bypass, signal)).toMatchObject({ kind: "finished", text: "Second turn." });
+  expect(requests).toBe(2);
+});

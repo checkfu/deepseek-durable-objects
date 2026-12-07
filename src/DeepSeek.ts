@@ -35,7 +35,16 @@ export type { DeepSeekStorage } from "./Storage.ts";
 export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 const key = (operationId: string) => `dsh-operation:${operationId}`;
-const parkedKey = (operationId: string) => `dsh-parked:${operationId}`;
+const parkedPrefix = "dsh-parked:";
+const parkedKey = (operationId: string) => parkedPrefix + operationId;
+
+export class DeepSeekBusy extends Error {
+  override readonly name = "DeepSeekBusy";
+
+  constructor() {
+    super("This session is waiting for a parked tool.");
+  }
+}
 type DeepSeekAnonymousId = ReturnType<
   ConstructorParameters<typeof DeepSeekAdapter>[0]["resolveUserId"]
 >;
@@ -169,6 +178,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
   const readOperation = (operationId: string) =>
     storage.kv.get<DeepSeekOperation>(key(operationId));
+  const wasCancelled = (operation: DeepSeekOperation | undefined) =>
+    typeof operation !== "number" && operation?.cancelledSession === options.sessionId;
   const readParked = (operationId: string) => {
     const parked = storage.kv.get<ParkedTools<Action>>(parkedKey(operationId));
     return parked !== undefined && parked.tools.length > 0 ? parked : undefined;
@@ -379,6 +390,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     return owner;
   };
   let submitting: { readonly operationId: string; readonly completion: Promise<void> } | undefined;
+  let maintenance: Promise<void> | undefined;
+  let cancellationPending = true;
   let finishing: Promise<void> | undefined;
   const finish = (handle: AgentHandle) => {
     finishing ??= (async () => {
@@ -411,6 +424,56 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   const readLog = async (offset: number, signal: AbortSignal) => {
     await using reader = await log.open(id, "read", { signal });
     return (await reader.read(offset, -1, { signal })).events;
+  };
+  const parkedOperations = () => storage.list<ParkedTools<Action>>({ prefix: parkedPrefix });
+  const repairCancelled = async (handle: AgentHandle, signal: AbortSignal) => {
+    if (!cancellationPending) return;
+    try {
+      while (cancellationPending) {
+        cancellationPending = false;
+        for (const [storedKey, parked] of await parkedOperations()) {
+          if (parked.tools.length === 0) continue;
+          const operation = readOperation(storedKey.slice(parkedPrefix.length));
+          if (operation === undefined || !wasCancelled(operation)) continue;
+          const offset = operationStart(operation);
+          const history = await readLog(offset, signal);
+          // Appending replacement results would put them after unrelated turns if
+          // this turn was bypassed. Keep the original history and hide its projection.
+          omitUnpublishedTurns(handle.agent.session, history, offset, [operation]);
+          await finish(handle);
+          storage.kv.put(storedKey, {
+            ...parked,
+            cancelledTools: parked.tools,
+            tools: [],
+          } satisfies ParkedTools<Action>);
+        }
+      }
+    } catch (error) {
+      cancellationPending = true;
+      throw error;
+    }
+  };
+  const repairWhenIdle = (signal: AbortSignal) => {
+    if (maintenance !== undefined) return maintenance;
+    if (!cancellationPending || submitting !== undefined || current !== undefined) return;
+    maintenance = Promise.resolve().then(async () => {
+      try {
+        await repairCancelled(await getAgent(), signal);
+      } finally {
+        maintenance = undefined;
+      }
+    });
+    return maintenance;
+  };
+  const checkParked = async (request: Request) => {
+    const unpublished = new Set(request.unpublishedOperationIds);
+    for (const [storedKey, parked] of await parkedOperations()) {
+      const operationId = storedKey.slice(parkedPrefix.length);
+      if (parked.tools.some(({ action }) => action !== null) &&
+          !unpublished.has(operationId) && !wasCancelled(readOperation(operationId))) {
+        throw new DeepSeekBusy();
+      }
+    }
   };
   const seedPublishedHistory = async (handle: AgentHandle, signal: AbortSignal) => {
     const prefix = options.publishedSeed;
@@ -490,6 +553,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     signal: AbortSignal,
   ) => {
     const events = await readLog(parked.start, signal);
+    if (wasCancelled(readOperation(request.operationId))) return;
     const modelCalls = parkedModelCalls(events, parked);
     const results = await Promise.allSettled(parked.tools.map(async (tool, index) => {
       if (tool.outcome !== undefined) return tool.outcome;
@@ -513,6 +577,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       return result.value;
     });
     signal.throwIfAborted();
+    if (wasCancelled(readOperation(request.operationId))) return;
     if (outcomes.some((outcome) => outcome.kind === "paused")) {
       return;
     }
@@ -545,7 +610,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       applyToolResult(handle.agent.session, events, modelCall, outcome);
     }
     await finish(handle);
+    if (cancellationPending) await repairCancelled(handle, signal);
     signal.throwIfAborted();
+    if (wasCancelled(readOperation(request.operationId))) return;
     // The next native request can start only after all tool results are durable.
     storage.transactionSync(() => {
       storage.kv.put(key(request.operationId), {
@@ -560,12 +627,41 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     // An empty user message wakes the native loop and has no blocks on the wire.
     await wake(handle, request, segment, message);
   };
+  const cancelParked = (operationId: string) => {
+    const operation = readOperation(operationId);
+    if (operation === undefined || typeof operation === "number" ||
+        wasCancelled(operation) || readParked(operationId) === undefined) {
+      return false;
+    }
+    storage.kv.put(key(operationId), { ...operation, cancelledSession: options.sessionId });
+    cancellationPending = true;
+    return true;
+  };
+  const cancel = async (operationId: string) => {
+    const parked = cancelParked(operationId);
+    const live = current;
+    const stopping = live?.request.operationId === operationId;
+    if (stopping) {
+      live.handle.agent.cancel({ kind: "user" });
+      await finish(live.handle);
+      cancelParked(operationId);
+    }
+    if (stopping || parked) {
+      await repairWhenIdle(new AbortController().signal)?.catch(() => {
+        console.warn("DeepSeek will retry cancelled history cleanup when the session is used.");
+      });
+    }
+    return stopping || parked;
+  };
   return {
     submit: async (request: Request, signal: AbortSignal) => {
       signal.throwIfAborted();
+      if (maintenance !== undefined) await maintenance;
+      signal.throwIfAborted();
       const operation = readOperation(request.operationId);
       const parked = readParked(request.operationId);
-      if (options.apiKey === null || (operation !== undefined && parked === undefined)) {
+      if (options.apiKey === null || wasCancelled(operation) ||
+          (operation !== undefined && parked === undefined)) {
         return;
       }
       const activeOperationId = current?.request.operationId ?? submitting?.operationId;
@@ -581,8 +677,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         }
         signal.throwIfAborted();
         const handle = await getAgent();
+        await repairCancelled(handle, signal);
+        if (operation === undefined && options.whenParked === "reject") {
+          await checkParked(request);
+        }
         const tools = await options.tools.list(request, signal);
         signal.throwIfAborted();
+        if (wasCancelled(readOperation(request.operationId))) return;
         registerTools(handle.agent.ctx, tools);
         if (operation !== undefined) {
           if (typeof operation !== "number" && parked !== undefined) {
@@ -601,6 +702,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         signal.throwIfAborted();
         omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
         await seedPublishedHistory(handle, signal);
+        if (cancellationPending) await repairCancelled(handle, signal);
         signal.throwIfAborted();
         const message = createUserMessage({
           content: [{ type: "text", text: request.text }],
@@ -624,6 +726,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       if (options.apiKey === null) {
         return { kind: "missing-credentials" };
       }
+      if (wasCancelled(readOperation(request.operationId))) {
+        await repairWhenIdle(signal);
+        return { kind: "interrupted", cause: "cancelled" };
+      }
       if (submitting?.operationId === request.operationId) {
         await submitting.completion;
         signal.throwIfAborted();
@@ -637,6 +743,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       } else {
         // Opening a fresh owner repairs an incomplete turn in the saved log.
         await getAgent();
+      }
+      if (wasCancelled(readOperation(request.operationId))) {
+        await repairWhenIdle(signal);
+        return { kind: "interrupted", cause: "cancelled" };
       }
       const parked = readParked(request.operationId);
       // Preparing writes a recovery cursor before any native continuation exists.
@@ -656,13 +766,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       const usage = usageOf(assistantParts(latest));
       return { kind: "paused", calls, usage, totalUsage: addUsage(prior, usage) };
     },
-    abort: async (operationId: string) => {
-      if (current?.request.operationId === operationId) {
-        const { handle } = current;
-        handle.agent.cancel({ kind: "user" });
-        await finish(handle);
-      }
-      return true;
-    },
+    cancel,
+    abort: cancel,
   };
 };

@@ -48,6 +48,7 @@ const emptyUsage = {
 
 it.each([
   { name: "parked tool", answer: confirm, route: hostRoute },
+  { name: "cancellation of a parked tool", answer: confirm, route: hostRoute, cancelAfterPark: true },
   {
     name: "two tools when a restart cuts off a resumed call",
     answer: {
@@ -208,6 +209,21 @@ it.each([
       expect(await recovered.json()).toEqual(initial);
       expect(requests).toHaveLength(1);
 
+      if ("cancelAfterPark" in scenario) {
+        const cancel = await worker.dispatchFetch("http://example.test/cancel", { method: "POST" });
+        expect(await cancel.json()).toBe(true);
+        await worker.dispose();
+        worker = open();
+        const cancelled = await worker.dispatchFetch("http://example.test/");
+        expect(await cancelled.json()).toEqual({ kind: "interrupted", cause: "cancelled" });
+        const next = await worker.dispatchFetch("http://example.test/followup", { method: "POST" });
+        expect(await next.json()).toMatchObject({ kind: "finished", text: "Continuation received." });
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toContain("Continue our earlier conversation.");
+        expect(requests[1]).not.toContain("Ask for confirmation first.");
+        expect(requests[1]).not.toContain("toolu_confirmation");
+        return;
+      }
       const followupPath = parked ? "answer" : "followup";
       const resumed = await worker.dispatchFetch(`http://example.test/${followupPath}`, { method: "POST" });
       const final = await resumed.json();
