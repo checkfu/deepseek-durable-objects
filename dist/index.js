@@ -1,1 +1,1 @@
-export { t as openDeepSeekSession } from "./DeepSeek-Cor3KLIb.js";
+export { t as openDeepSeekSession } from "./DeepSeek-CaZYH0jv.js";
