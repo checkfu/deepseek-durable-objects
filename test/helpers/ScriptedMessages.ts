@@ -1,9 +1,18 @@
-type Answer = ({ text: string } | { tool: string }) & {
+type Tool = { id: string; name: string };
+type Answer = ({ text: string } | { tool: string } | { tools: ReadonlyArray<Tool> }) & {
   refusal?: "complete" | "incomplete" | undefined;
 };
 
 export const scriptedMessage = (request: number, answer: Answer): Response => {
   const { refusal } = answer;
+  const tools = "tools" in answer ? answer.tools
+    : "tool" in answer ? [{ id: "toolu_confirmation", name: answer.tool }] : [];
+  const blocks = "text" in answer
+    ? [{ start: { type: "text", text: "" }, delta: { type: "text_delta", text: answer.text } }]
+    : tools.map(({ id, name }) => ({
+      start: { type: "tool_use", id, name, input: {} },
+      delta: { type: "input_json_delta", partial_json: "{}" },
+    }));
   const frames = [
     {
       type: "message_start",
@@ -18,28 +27,16 @@ export const scriptedMessage = (request: number, answer: Answer): Response => {
         usage: { input_tokens: 19, output_tokens: 0 },
       },
     },
-    {
-      type: "content_block_start",
-      index: 0,
-      content_block:
-        "tool" in answer
-          ? { type: "tool_use", id: "toolu_confirmation", name: answer.tool, input: {} }
-          : { type: "text", text: "" },
-    },
-    {
-      type: "content_block_delta",
-      index: 0,
-      delta:
-        "tool" in answer
-          ? { type: "input_json_delta", partial_json: "{}" }
-          : { type: "text_delta", text: answer.text },
-    },
-    { type: "content_block_stop", index: 0 },
+    ...blocks.flatMap(({ start, delta }, index) => [
+      { type: "content_block_start", index, content_block: start },
+      { type: "content_block_delta", index, delta },
+      { type: "content_block_stop", index },
+    ]),
     {
       type: "message_delta",
       delta:
         refusal === undefined
-          ? { stop_reason: "tool" in answer ? "tool_use" : "end_turn" }
+          ? { stop_reason: tools.length > 0 ? "tool_use" : "end_turn" }
           : {
               stop_reason: "refusal",
               stop_details: {

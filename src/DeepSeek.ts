@@ -378,6 +378,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     });
     return owner;
   };
+  let submitting: { readonly operationId: string; readonly completion: Promise<void> } | undefined;
   let finishing: Promise<void> | undefined;
   const finish = (handle: AgentHandle) => {
     finishing ??= (async () => {
@@ -490,18 +491,29 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   ) => {
     const events = await readLog(parked.start, signal);
     const modelCalls = parkedModelCalls(events, parked);
-    const outcomes = await Promise.all(
-      parked.tools.map(({ call }) => options.tools.call(request, call, signal)),
-    );
+    const results = await Promise.allSettled(parked.tools.map(async (tool, index) => {
+      if (tool.outcome !== undefined) return tool.outcome;
+      const outcome = await options.tools.call(request, tool.call, signal);
+      storage.transactionSync(() => {
+        const latest = readParked(request.operationId);
+        const retained = latest?.tools[index];
+        if (latest === undefined || retained?.call.id !== tool.call.id || retained.call.name !== tool.call.name) {
+          throw new Error("The parked DeepSeek tool changed while it was running.");
+        }
+        const tools = latest.tools.slice();
+        tools[index] = outcome.kind === "paused"
+          ? { call: retained.call, action: outcome.action }
+          : { call: retained.call, action: null, outcome };
+        storage.kv.put(parkedKey(request.operationId), { ...latest, tools });
+      });
+      return outcome;
+    }));
+    const outcomes = results.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     signal.throwIfAborted();
     if (outcomes.some((outcome) => outcome.kind === "paused")) {
-      storage.kv.put(parkedKey(request.operationId), {
-        ...parked,
-        tools: parked.tools.map(({ call }, index) => {
-          const outcome = outcomes[index];
-          return { call, action: outcome?.kind === "paused" ? outcome.action : null };
-        }),
-      } satisfies ParkedTools<Action>);
       return;
     }
     const previous = operation.continuations ?? [];
@@ -556,50 +568,54 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       if (options.apiKey === null || (operation !== undefined && parked === undefined)) {
         return;
       }
-      // Schedule recovery before publishing the start cursor or entering model code.
-      if (options.recoveryAlarm !== false) {
-        await options.storage.setAlarm(Date.now() + 5000);
-      }
-      signal.throwIfAborted();
-      const opening = getAgent();
-      const handle = await opening;
-      const tools = await options.tools.list(request, signal);
-      signal.throwIfAborted();
-      if (current !== undefined || owner !== opening) {
+      const activeOperationId = current?.request.operationId ?? submitting?.operationId;
+      if (activeOperationId === request.operationId) return;
+      if (activeOperationId !== undefined) {
         throw new Error("The DeepSeek agent is not available for submission.");
       }
-      registerTools(handle.agent.ctx, tools);
-      if (operation !== undefined) {
-        if (typeof operation !== "number" && parked !== undefined) {
-          await resume(request, operation, parked, handle, signal);
+
+      const completion = Promise.resolve().then(async () => {
+        // Schedule recovery before publishing the start cursor or entering model code.
+        if (options.recoveryAlarm !== false) {
+          await options.storage.setAlarm(Date.now() + 5000);
         }
-        return;
-      }
-      const unpublished = request.unpublishedOperationIds.flatMap((operationId) => {
-        const old = readOperation(operationId);
-        return old === undefined ? [] : [old];
+        signal.throwIfAborted();
+        const handle = await getAgent();
+        const tools = await options.tools.list(request, signal);
+        signal.throwIfAborted();
+        registerTools(handle.agent.ctx, tools);
+        if (operation !== undefined) {
+          if (typeof operation !== "number" && parked !== undefined) {
+            await resume(request, operation, parked, handle, signal);
+          }
+          return;
+        }
+        const unpublished = request.unpublishedOperationIds.flatMap((operationId) => {
+          const old = readOperation(operationId);
+          return old === undefined ? [] : [old];
+        });
+        const offset = unpublished.reduce<number>((earliest, old) => {
+          return Math.min(earliest, operationStart(old));
+        }, handle.agent.session.seq);
+        const history = unpublished.length === 0 ? [] : await readLog(offset, signal);
+        signal.throwIfAborted();
+        omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
+        await seedPublishedHistory(handle, signal);
+        signal.throwIfAborted();
+        const message = createUserMessage({
+          content: [{ type: "text", text: request.text }],
+          source: { kind: "user" },
+        });
+        const segment = { start: handle.agent.session.seq, messageId: message.id };
+        storage.kv.put(key(request.operationId), segment satisfies DeepSeekOperation);
+        await wake(handle, request, segment, message);
       });
-      const offset = unpublished.reduce<number>((earliest, old) => {
-        return Math.min(earliest, operationStart(old));
-      }, handle.agent.session.seq);
-      const history = unpublished.length === 0 ? [] : await readLog(offset, signal);
-      signal.throwIfAborted();
-      if (readOperation(request.operationId) !== undefined) {
-        return;
+      submitting = { operationId: request.operationId, completion };
+      try {
+        await completion;
+      } finally {
+        submitting = undefined;
       }
-      if (current !== undefined || owner !== opening) {
-        throw new Error("The DeepSeek agent is not available for submission.");
-      }
-      omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
-      await seedPublishedHistory(handle, signal);
-      signal.throwIfAborted();
-      const message = createUserMessage({
-        content: [{ type: "text", text: request.text }],
-        source: { kind: "user" },
-      });
-      const segment = { start: handle.agent.session.seq, messageId: message.id };
-      storage.kv.put(key(request.operationId), segment satisfies DeepSeekOperation);
-      await wake(handle, request, segment, message);
     },
     settle: async (
       request: Request,
@@ -607,6 +623,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     ): Promise<DeepSeekTurnOutcome<Action> | null> => {
       if (options.apiKey === null) {
         return { kind: "missing-credentials" };
+      }
+      if (submitting?.operationId === request.operationId) {
+        await submitting.completion;
+        signal.throwIfAborted();
       }
       const operation = readOperation(request.operationId);
       if (operation === undefined) {
@@ -618,16 +638,21 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         // Opening a fresh owner repairs an incomplete turn in the saved log.
         await getAgent();
       }
-      const segment = latestSegment(operation);
-      const offset = operationStart(operation);
+      const parked = readParked(request.operationId);
+      // Preparing writes a recovery cursor before any native continuation exists.
+      const settled = parked !== undefined && typeof operation !== "number" &&
+          operation.continuations?.at(-1)?.preparing === true
+        ? { ...operation, continuations: operation.continuations.slice(0, -1) }
+        : operation;
+      const segment = latestSegment(settled);
+      const offset = operationStart(settled);
       const events = await readLog(offset, signal);
       const latest = segmentEvents(events, offset, segment);
-      const all = operationEvents(events, offset, operation);
+      const all = operationEvents(events, offset, settled);
       const priorEvents = all.slice(0, all.length - latest.length);
       const prior = usageOf(assistantParts(priorEvents));
-      const parked = readParked(request.operationId);
-      const calls = parked?.tools.flatMap(({ action }) => (action === null ? [] : [action])) ?? [];
-      if (calls.length === 0) return resultOf(latest, prior);
+      if (parked === undefined) return resultOf(latest, prior);
+      const calls = parked.tools.flatMap(({ action }) => (action === null ? [] : [action]));
       const usage = usageOf(assistantParts(latest));
       return { kind: "paused", calls, usage, totalUsage: addUsage(prior, usage) };
     },

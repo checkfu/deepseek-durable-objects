@@ -11,11 +11,13 @@ const firstTurn = {
 
 export class Session extends DurableObject {
   #runtime;
+  #holdReview = false;
 
   async fetch(request) {
     const { storage } = this.ctx;
     const turn = { ...firstTurn, provider: this.env.PROVIDER_ROUTE.provider };
     const { effort } = this.env.PROVIDER_ROUTE;
+    const toolNames = this.env.MULTI_TOOLS ? ["confirm", "review"] : ["confirm"];
     this.#runtime ??= openDeepSeekSession({
       storage,
       sessionId: "workerd-test",
@@ -43,22 +45,38 @@ export class Session extends DurableObject {
         },
       }),
       tools: {
-        list: async () => [
-          {
-            name: "confirm",
+        list: async () => toolNames.map((name) => ({
+            name,
             description: "Wait for the caller.",
             parameters: { type: "object", properties: {} },
-          },
-        ],
-        call: async () =>
-          storage.kv.get("confirmed") === true
-            ? { kind: "result", text: "confirmed by the caller", isError: false }
-            : { kind: "paused", action: { tool: "confirm" } },
+        })),
+        call: async (_turn, { name }) => {
+          if (storage.kv.get("confirmed") !== true) {
+            return { kind: "paused", action: { tool: name } };
+          }
+          const starts = `started:${name}`;
+          storage.kv.put(starts, (storage.kv.get(starts) ?? 0) + 1);
+          if (name === "review" && this.#holdReview) {
+            await new Promise((resolve) => setTimeout(resolve, 12_000));
+          }
+          const completes = `completed:${name}`;
+          storage.kv.put(completes, (storage.kv.get(completes) ?? 0) + 1);
+          return { kind: "result", text: name === "confirm" ? "confirmed by the caller" : "review completed", isError: false };
+        },
       },
     });
     const runtime = await this.#runtime;
     const path = new URL(request.url).pathname;
     if (path === "/alarm") return Response.json(await storage.getAlarm());
+    if (path === "/tool-stats") {
+      return Response.json(Object.fromEntries(toolNames.map((name) => [name, {
+        started: storage.kv.get(`started:${name}`) ?? 0,
+        completed: storage.kv.get(`completed:${name}`) ?? 0,
+      }])));
+    }
+    if (path === "/crash" && request.method === "POST" && this.env.MULTI_TOOLS) {
+      this.ctx.abort("Stop the isolated tool fixture.");
+    }
     const input = path === "/followup"
       ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
       : turn;
@@ -70,7 +88,8 @@ export class Session extends DurableObject {
       });
     }
     if (request.method === "POST") {
-      if (path === "/answer") {
+      if (path === "/held-answer") this.#holdReview = true;
+      if (path === "/answer" || path === "/held-answer") {
         storage.kv.put("confirmed", true);
       }
       await runtime.submit(input, request.signal);

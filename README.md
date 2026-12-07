@@ -10,7 +10,7 @@ npm install @checkfu/deepseek-durable-objects
 
 ## Use with a Worker
 
-Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects/engine`. Construct one runtime per Durable Object. Pass the object's SQLite storage, a stable session ID, the initial model configuration, and a tool host. Keep the provider and model pinned for that runtime.
+Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects/engine`. Keep one live runtime per Durable Object session. Pass the object's SQLite storage, a stable session ID, the initial model configuration, and a tool host. Keep the provider and model pinned for that runtime.
 
 Use `baseUrl: null` for the default `deepseek` or `openrouter` endpoint. Set an explicit base URL for a custom provider. Set `reasoningEffort` to `low`, `high`, or `max` to override the provider default.
 
@@ -21,6 +21,8 @@ A settled `refused` outcome contains a safe display message and the final token 
 Use `totalUsage` to include earlier segments after a tool pause. `usage` covers the latest segment. An interrupted turn reports whether it was aborted or recovered after a restart, and includes partial text when the engine saved it.
 
 Set `recoveryAlarm: false` if your host already schedules recovery. To override the initial turn's configuration, set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime.
+
+The engine saves each returned parked-tool result before resuming the model. If a tool is interrupted before it returns, the raw engine may call it again. Hosts should journal dispatch before starting a tool with side effects.
 
 Deploy with plain Wrangler and `nodejs_compat`. The [Worker starter](examples/worker/README.md) includes a SQLite Durable Object and alarm recovery. The previous `./workerd` plugin remains available for existing builds.
 
