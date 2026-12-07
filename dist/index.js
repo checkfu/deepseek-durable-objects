@@ -1238,14 +1238,23 @@ var DeepSeekHarness = class extends LifecycleCapability {
 			if (remaining.length === 0) return placement;
 			return;
 		}
-		const { generation, handoff } = this.#state();
+		const { generation, handoff, route } = this.#state();
+		const provider = this.#options.provider ?? "deepseek";
+		const model = this.#options.model;
+		if (route !== void 0 && (route.provider !== provider || route.model !== model)) {
+			this.#complete(op.id, {
+				status: "unanswered",
+				reason: "reset_required"
+			});
+			return;
+		}
 		const placement = {
 			inputId: op.id,
 			turn: {
 				operationId: `${generation}:${op.id}`,
 				text: input.text,
-				provider: this.#options.provider ?? "deepseek",
-				modelId: this.#options.model,
+				provider,
+				modelId: model,
 				system: this.#options.system ?? null,
 				unpublishedOperationIds: this.#kv.get(unpublishedKey) ?? [],
 				...handoff === void 0 ? {} : { systemContext: handoff }
@@ -1265,7 +1274,13 @@ var DeepSeekHarness = class extends LifecycleCapability {
 				status: "placed",
 				placed: placement
 			});
-			this.#kv.put(sessionKey, { generation });
+			this.#kv.put(sessionKey, {
+				generation,
+				route: {
+					provider,
+					model
+				}
+			});
 			this.#saveMessage(message);
 		});
 		this.#emit({
@@ -1401,11 +1416,11 @@ var DeepSeekHarness = class extends LifecycleCapability {
 	}
 	#open(first) {
 		const options = this.#options;
-		this.#engine ??= openDeepSeekSession({
+		const open = (apiKey) => openDeepSeekSession({
 			storage: this.#storage,
 			sessionId: `root-${this.#state().generation}`,
 			first,
-			apiKey: options.apiKey?.trim() ? options.apiKey : null,
+			apiKey,
 			baseUrl: options.baseUrl ?? null,
 			recoveryAlarm: false,
 			...options.reasoningEffort === void 0 ? {} : { reasoningEffort: options.reasoningEffort },
@@ -1419,7 +1434,9 @@ var DeepSeekHarness = class extends LifecycleCapability {
 				})),
 				call: (turn, call, signal, { sequence }) => this.#tool(turn, call, sequence, signal)
 			}
-		}).catch((error) => {
+		});
+		if (first.provider !== (options.provider ?? "deepseek")) return open(null);
+		this.#engine ??= open(options.apiKey?.trim() ? options.apiKey : null).catch((error) => {
 			this.#engine = void 0;
 			throw error;
 		});
