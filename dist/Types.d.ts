@@ -7,6 +7,12 @@ export interface DeepSeekImageInput {
     readonly media_type: typeof deepSeekImageMediaTypes[number];
     readonly data: string;
 }
+/** An image was refused before a model request was submitted. */
+export declare class DeepSeekImageAdmissionError extends Error {
+    readonly name = "DeepSeekImageAdmissionError";
+    readonly code: "invalid_image" | "image_preparation_failed";
+    constructor(code: DeepSeekImageAdmissionError["code"], message: string);
+}
 /** The byte-only Cloudflare Images binding used to prepare JPEG input for DeepSeek. */
 export interface DeepSeekImagesBinding {
     info(stream: ReadableStream<Uint8Array>): Promise<{

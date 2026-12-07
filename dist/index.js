@@ -1,4 +1,4 @@
-import { n as openDeepSeekSession, t as DeepSeekBusy } from "./DeepSeek-P5fEWYrN.js";
+import { n as openDeepSeekSession, r as DeepSeekImageAdmissionError, t as DeepSeekBusy } from "./DeepSeek-CwIRG8MO.js";
 import { isDurableObjectMemoryLimitReset } from "agents";
 import { LifecycleCapability } from "agents/lifecycle";
 // node_modules/@cfworker/json-schema/dist/esm/deep-compare-strict.js
@@ -1722,4 +1722,4 @@ var DeepSeekHarness = class extends LifecycleCapability {
 		};
 	}
 };
-export { DeepSeekBusy, DeepSeekHarness, DeepSeekHarnessBusy, DeepSeekHarnessNotSupported, openDeepSeekSession };
+export { DeepSeekBusy, DeepSeekHarness, DeepSeekHarnessBusy, DeepSeekHarnessNotSupported, DeepSeekImageAdmissionError, openDeepSeekSession };

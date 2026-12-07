@@ -1,5 +1,7 @@
+import { DeepSeekImageAdmissionError } from "./Types.ts";
 import type { DeepSeekAlarmFreeSessionOptions, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 export type { StreamChunk } from "./StreamChunk.ts";
+export { DeepSeekImageAdmissionError };
 export type { DeepSeekStorage } from "./Storage.ts";
 export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekImageInput, DeepSeekImagesBinding, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 export declare class DeepSeekBusy extends Error {
