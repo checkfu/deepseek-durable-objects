@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "agents/lifecycle";
-import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects";
+import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects/harness";
 
 export class Agent extends DurableObject {
   harness = new DeepSeekHarness({

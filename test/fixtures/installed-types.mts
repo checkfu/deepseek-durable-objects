@@ -5,7 +5,7 @@ import {
   type DeepSeekStorage,
   type DeepSeekTurn,
   type StreamChunk,
-} from "@checkfu/deepseek-durable-objects/engine";
+} from "@checkfu/deepseek-durable-objects";
 import { openDeepSeekSession as engine } from "@checkfu/deepseek-durable-objects/engine";
 import { withDeepSeekDispatch } from "@checkfu/deepseek-durable-objects/transport";
 import { deepSeekWorkerdBuild } from "@checkfu/deepseek-durable-objects/workerd";
