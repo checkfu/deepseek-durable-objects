@@ -63,12 +63,16 @@ export class DurableImages extends AttachmentStore {
     session: string,
     images: DeepSeekImagesBinding,
     maxInputImages = inputLimits.maxImagesPerMessage,
+    maxRetainedImages = maxHostImageCount,
   ) {
     super(context);
     if (!Number.isSafeInteger(maxInputImages) || maxInputImages < 1 || maxInputImages > maxHostImageCount) {
       throw new RangeError(`maxInputImages must be between 1 and ${maxHostImageCount}.`);
     }
-    this.imageLimits = { ...inputLimits, maxImagesPerMessage: maxInputImages };
+    this.imageLimits = {
+      ...inputLimits,
+      maxImagesPerMessage: Math.min(maxInputImages, maxRetainedImages),
+    };
     this.storage = storage;
     this.session = session;
     this.images = images;
@@ -162,15 +166,18 @@ export class DurableImages extends AttachmentStore {
     let preparedBytes = 0;
     for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
       signal?.throwIfAborted();
-      const prepared = await Promise.all(
+      const prepared = await Promise.allSettled(
         inputs.slice(offset, offset + preparationConcurrency).map((input) => this.prepare(input, signal)),
       );
       signal?.throwIfAborted();
-      preparedBytes += prepared.reduce((bytes, { data }) => bytes + data.length, 0);
-      if (preparedBytes > this.imageLimits.maxMessageImageBytes) {
-        throw invalidImage("The prepared images exceed the DeepSeek input limit.");
+      for (const result of prepared) {
+        if (result.status === "rejected") throw result.reason;
+        preparedBytes += result.value.data.length;
+        if (preparedBytes > this.imageLimits.maxMessageImageBytes) {
+          throw invalidImage("The prepared images exceed the DeepSeek input limit.");
+        }
+        entries.push(result.value);
       }
-      entries.push(...prepared);
     }
     this.storage.transactionSync(() => {
       for (const entry of entries) {

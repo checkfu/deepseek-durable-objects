@@ -381,6 +381,12 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
     expect(imagesIn(writes[4]!.body)).toEqual([]);
     expect(writes[4]!.body).toContain("Read the most recent image.");
     await worker.dispose();
+    worker = open("image/png", { duplicates: 3, maxInputImages: 10, limit: 2 });
+    const capped = await send();
+    expect(capped.status).toBe(400);
+    expect(await capped.json()).toMatchObject({ code: "invalid_image" });
+    expect(writes).toHaveLength(5);
+    await worker.dispose();
     worker = open("image/png", { duplicates: 10, maxInputImages: 10, succeed: true });
     const combined = await send();
     expect(combined.status, await combined.clone().text()).toBe(200);
