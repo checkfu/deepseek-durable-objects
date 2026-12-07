@@ -66,6 +66,7 @@ it.each([
   {
     name: "parked tool using the DeepSeek default",
     answer: confirm,
+    turnEffort: "low",
     route: {
       ...hostRoute,
       baseUrl: null,
@@ -75,6 +76,7 @@ it.each([
   {
     name: "parked tool using the OpenRouter default",
     answer: confirm,
+    turnEffort: "low",
     route: {
       provider: "openrouter",
       baseUrl: null,
@@ -92,6 +94,7 @@ it.each([
     const crashDuringResume = "crashDuringResume" in scenario;
     const withReasoning = "includeReasoning" in scenario;
     const includeReasoning = withReasoning && scenario.includeReasoning;
+    const turnEffort = "turnEffort" in scenario ? scenario.turnEffort : undefined;
     const compatibilityDate = "2026-11-17";
     const compatibilityFlags = ["nodejs_compat"];
     const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
@@ -128,6 +131,7 @@ it.each([
                 provider: route.provider,
                 baseUrl: route.baseUrl,
                 ...(route.effort === undefined ? {} : { effort: route.effort }),
+                ...(turnEffort === undefined ? {} : { turnEffort }),
               },
             },
             resourcePersistencePath: join(output, "storage"),
@@ -271,7 +275,7 @@ it.each([
       expect(dispatches).toEqual([target, target]);
       for (const request of requests) {
         expect(JSON.parse(request)).toMatchObject({
-          output_config: { effort: route.effort ?? "high" },
+          output_config: { effort: turnEffort ?? route.effort ?? "high" },
           thinking: { type: route.provider === "openrouter" ? "adaptive" : "enabled" },
         });
       }
@@ -283,12 +287,25 @@ it.each([
         expect(requests[1]).not.toContain("Untrusted provider explanation.");
         expect(requests[1]).not.toContain("toolu_confirmation");
       }
-      if (includeReasoning) {
+      if (includeReasoning || turnEffort !== undefined) {
         const next = await worker.dispatchFetch("http://example.test/followup", { method: "POST" });
         const nextOutcome = await next.json();
         expect(nextOutcome).toMatchObject({ kind: "finished", text: "Continuation received." });
-        expect(nextOutcome).not.toHaveProperty("reasoningText");
+        if (includeReasoning) expect(nextOutcome).not.toHaveProperty("reasoningText");
         expect(requests).toHaveLength(3);
+      }
+      if (turnEffort !== undefined) {
+        expect(dispatches).toEqual([target, target, target]);
+        expect(JSON.parse(requests[2]!)).toMatchObject({
+          output_config: { effort: route.effort ?? "high" },
+          thinking: { type: route.provider === "openrouter" ? "adaptive" : "enabled" },
+        });
+        const efforts = await worker.dispatchFetch("http://example.test/model-efforts");
+        expect(await efforts.json()).toEqual([
+          { effort: turnEffort, fromAdapter: true },
+          { effort: turnEffort, fromAdapter: true },
+          { effort: route.effort ?? "high", fromAdapter: true },
+        ]);
       }
     } finally {
       await worker?.dispose();

@@ -16,7 +16,7 @@ export class Session extends DurableObject {
   async fetch(request) {
     const { storage } = this.ctx;
     const turn = { ...firstTurn, provider: this.env.PROVIDER_ROUTE.provider };
-    const { effort } = this.env.PROVIDER_ROUTE;
+    const { effort, turnEffort } = this.env.PROVIDER_ROUTE;
     const toolNames = this.env.MULTI_TOOLS ? ["confirm", "review"] : ["confirm"];
     this.#runtime ??= openDeepSeekSession({
       storage,
@@ -69,6 +69,17 @@ export class Session extends DurableObject {
     const runtime = await this.#runtime;
     const path = new URL(request.url).pathname;
     if (path === "/alarm") return Response.json(await storage.getAlarm());
+    if (path === "/model-efforts") {
+      const events = await storage.list({ prefix: "dsh-event:workerd-test:" });
+      const efforts = [...events.values()]
+        .filter((event) => event.type === "request/header")
+        .sort((left, right) => left.seq - right.seq)
+        .map(({ data: { header } }) => ({
+          effort: header.config.reasoningEffort,
+          fromAdapter: header.adapterDefaults?.reasoningEffort,
+        }));
+      return Response.json(efforts);
+    }
     if (path === "/tool-stats") {
       return Response.json(Object.fromEntries(toolNames.map((name) => [name, {
         started: storage.kv.get(`started:${name}`) ?? 0,
@@ -83,7 +94,7 @@ export class Session extends DurableObject {
     }
     const input = path === "/followup"
       ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
-      : turn;
+      : { ...turn, ...(turnEffort === undefined ? {} : { reasoningEffort: turnEffort }) };
     if (path === "/accounting") {
       return Response.json({
         dispatches: storage.kv.get("dispatches"),

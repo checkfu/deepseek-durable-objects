@@ -1,7 +1,7 @@
 import type { DeepSeekAlarmFreeSessionOptions, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
 export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
+export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 export declare class DeepSeekBusy extends Error {
     readonly name = "DeepSeekBusy";
     constructor();

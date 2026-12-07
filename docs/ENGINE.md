@@ -3,6 +3,7 @@
 Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects` or its `/engine` subpath. Use one live runtime per SQLite Durable Object session. Give it your storage, model settings, and tool host.
 
 Use `baseUrl: null` for DeepSeek or OpenRouter. A custom provider needs an explicit endpoint. Set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime to override its first turn's settings.
+Set `reasoningEffort` on the turn to override the runtime default. Pass the same turn when resuming after approval.
 
 Call `submit` and `settle` with the same operation ID. Drive recovery through the object's alarm, or set `recoveryAlarm: false` if the host owns recovery. Use `modelRequests` for accounting and `fetchUpstream` for custom transport. Set `whenParked: "reject"` to refuse new prompts while an approval waits.
 
