@@ -23,4 +23,6 @@ A tool can return `images` alongside `text` on a vision route. The engine uses t
 
 The engine saves a parked tool's outcome after it returns. It may call that tool again if the isolate stops inside its callback. Use `DeepSeekHarness` or a host-owned dispatch journal for tools with side effects.
 
+Set `parallel: true` on a tool declaration only if the tool can run alongside siblings, leaves shared state unchanged, and never pauses. The DeepSeek scheduler keeps serial tools exclusive and returns results in model order.
+
 The [engine Worker example](../examples/worker/) shows the raw alarm and HTTP integration.

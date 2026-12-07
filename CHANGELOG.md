@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tools that do not change shared state or pause for approval can opt into DeepSeek's concurrent execution.
 - Return inline images from engine tools for vision models. Restarting image preparation does not repeat a completed tool.
 
 - Hosts can set the maximum number of images in a combined turn.

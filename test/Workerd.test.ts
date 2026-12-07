@@ -27,6 +27,10 @@ const validImage = {
   data: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOQDD1BEmIY1TCqYfhqAAAf1jYQ+DKwBwAAAABJRU5ErkJggg==",
 };
 const confirm = { tool: "confirm", refusal: undefined };
+const twoTools = {
+  tools: [{ id: "toolu_confirm", name: "confirm" }, { id: "toolu_review", name: "review" }],
+  refusal: undefined,
+};
 const toolResultFrom = (request: string) => JSON.parse(request).messages
   .flatMap(({ content }: { content: unknown[] }) => content)
   .find((part: { type?: string }) => part.type === "tool_result");
@@ -100,13 +104,12 @@ it.each([
   { name: "cancellation of a parked tool", answer: confirm, route: hostRoute, cancelAfterPark: true },
   {
     name: "two tools when a restart cuts off a resumed call",
-    answer: {
-      tools: [{ id: "toolu_confirm", name: "confirm" }, { id: "toolu_review", name: "review" }],
-      refusal: undefined,
-    },
+    answer: twoTools,
     route: hostRoute,
     crashDuringResume: true,
   },
+  { name: "two explicitly parallel tools", answer: twoTools, route: hostRoute, parallelTools: ["confirm", "review"] },
+  { name: "a parallel tool with a serial sibling", answer: twoTools, route: hostRoute, parallelTools: ["confirm"] },
   { name: "refusal after a parked tool", answer: confirm, route: hostRoute, continuation: "refused" },
   { name: "HTTP 401 after a parked tool", answer: confirm, route: hostRoute, continuation: "failed" },
   ...refusals.map((fixture) => ({ ...fixture, route: hostRoute })),
@@ -139,6 +142,7 @@ it.each([
     const { answer, route } = scenario;
     const continuation = "continuation" in scenario ? scenario.continuation : undefined;
     const crashDuringResume = "crashDuringResume" in scenario;
+    const parallelTools = "parallelTools" in scenario ? scenario.parallelTools : undefined;
     const withReasoning = "includeReasoning" in scenario;
     const includeReasoning = withReasoning && scenario.includeReasoning;
     const turnEffort = "turnEffort" in scenario ? scenario.turnEffort : undefined;
@@ -176,8 +180,11 @@ it.each([
               ...("image" in scenario ? { INPUT_IMAGES: [scenario.image] } : {}),
               ...("resultImage" in scenario ? { RESULT_IMAGES: [scenario.resultImage] } : {}),
               ...("immediateTool" in scenario ? { IMMEDIATE_TOOLS: true, TOOL_ERROR: true } : {}),
+              ...(parallelTools === undefined ? {} : {
+                IMMEDIATE_TOOLS: true, HOLD_CONFIRM: true, PARALLEL_TOOLS: [...parallelTools],
+              }),
               HOLD_IMAGE: "stopImage" in scenario,
-              MULTI_TOOLS: crashDuringResume,
+              MULTI_TOOLS: crashDuringResume || parallelTools !== undefined,
               INCLUDE_REASONING: includeReasoning,
               PROVIDER_ROUTE: {
                 provider: route.provider,
@@ -228,6 +235,45 @@ it.each([
           }
         : answer.refusal === "complete" ? refused : { kind: "failed" };
       worker = open();
+      if (parallelTools !== undefined) {
+        const running = worker.dispatchFetch("http://example.test/", { method: "POST" })
+          .then((response) => ({ response }), (error: unknown) => ({ error }));
+        const stats = async () => (await worker!.dispatchFetch("http://example.test/tool-stats")).json();
+        try {
+          await expect.poll(stats, { timeout: 5000 }).toEqual({
+            confirm: { started: 1, completed: 0 },
+            review: { started: parallelTools.length === 2 ? 1 : 0, completed: parallelTools.length === 2 ? 1 : 0 },
+          });
+          if (parallelTools.length === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            expect(await stats()).toMatchObject({ review: { started: 0, completed: 0 } });
+          }
+          expect(requests).toHaveLength(1);
+        } finally {
+          await worker.dispatchFetch("http://example.test/release-confirm", { method: "POST" });
+        }
+        const settled = await running;
+        if ("error" in settled) throw settled.error;
+        const { response } = settled;
+        expect(response.status, await response.clone().text()).toBe(200);
+        const finished = await response.json();
+        expect(finished).toMatchObject({ kind: "finished", text: "Continuation received." });
+        expect(requests).toHaveLength(2);
+        const results = JSON.parse(requests[1]!).messages.flatMap(({ content }: { content: unknown[] }) => content)
+          .filter(({ type }: { type: string }) => type === "tool_result");
+        expect(results).toMatchObject([
+          { tool_use_id: "toolu_confirm", content: [{ type: "text", text: "confirmed by the caller" }] },
+          { tool_use_id: "toolu_review", content: [{ type: "text", text: "review completed" }] },
+        ]);
+        await worker.dispose();
+        worker = open();
+        expect(await (await worker.dispatchFetch("http://example.test/")).json()).toEqual(finished);
+        expect(await stats()).toEqual({
+          confirm: { started: 1, completed: 1 }, review: { started: 1, completed: 1 },
+        });
+        expect(requests).toHaveLength(2);
+        return;
+      }
       const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
       expect(start.status, await start.clone().text()).toBe(200);
       const initial = await start.json();

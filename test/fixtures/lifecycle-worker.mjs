@@ -12,14 +12,21 @@ export class Agent extends DurableObject {
     tools: Object.fromEntries(["refund", "review"].map((name) => [name, {
       description: `Perform ${name}.`,
       inputSchema: { type: "object", additionalProperties: false },
-      needsApproval: true,
+      ...(this.env.PARALLEL_TOOL_CASE ? { parallel: true } : {}),
+      needsApproval: this.env.PARALLEL_TOOL_CASE === "crash" ? false
+        : this.env.PARALLEL_TOOL_CASE === "approval" && name === "review" ? () => true : true,
       replay: this.env.REPLAY_SAFE ? "safe" : "unsafe",
-      execute: async () => {
+      execute: async (_input, { signal }) => {
         const key = `fixture:${name}`;
         this.ctx.storage.kv.put(key, (this.ctx.storage.kv.get(key) ?? 0) + 1);
         if (this.env.CRASH_TOOL === name) {
           await this.ctx.storage.sync();
           this.ctx.abort("Stop the tool callback.");
+        }
+        if (this.env.PARALLEL_TOOL_CASE === "crash") {
+          signal.throwIfAborted();
+          await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+          signal.throwIfAborted();
         }
         return `${name} was executed.`;
       },
