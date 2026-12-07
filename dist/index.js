@@ -892,6 +892,8 @@ const unpublishedKey = `${prefix}unpublished`;
 const sessionKey = `${prefix}session`;
 const jobId = "deepseek-turns";
 const heartbeatMs = 3e4;
+const watchEventLimit = 512;
+const watchTextLimit = 1e6;
 const root = "";
 const completedTool = (text, isError = false) => ({
 	kind: "result",
@@ -1303,6 +1305,7 @@ var DeepSeekHarness = class extends LifecycleCapability {
 		});
 		const engine = await this.#open(turn);
 		if (drive.controller.signal.aborted) return;
+		drive.previews = [];
 		this.#emit({
 			type: "run-start",
 			operations: [op.id]
@@ -1321,11 +1324,12 @@ var DeepSeekHarness = class extends LifecycleCapability {
 				await engine.submit(turn, signal);
 				outcome = await engine.settle(turn, signal);
 			}
+			this.#endPreviews(drive);
 			if (drive.generation !== this.#state().generation || this.#operation(op.id)?.result !== void 0) return;
 			if (outcome === null) throw new Error("The DeepSeek operation has no outcome.");
 			if (outcome.kind === "missing-credentials" && resumeFrom !== void 0) await engine.cancel(turn.operationId);
-			const messages = [];
 			this.#complete(op.id, resultOf(outcome), () => {
+				const messages = [];
 				if (outcome.kind === "paused") {
 					this.#kv.put(parkedKey, {
 						...placement,
@@ -1349,16 +1353,15 @@ var DeepSeekHarness = class extends LifecycleCapability {
 					}
 				}
 				for (const message of messages) this.#saveMessage(message);
-			});
-			for (const message of messages) this.#emit({
-				type: "message",
-				message
+				return messages;
 			});
 		} catch (error) {
 			if (!signal.aborted || isDurableObjectMemoryLimitReset(error)) throw error;
+			this.#endPreviews(drive);
 			if (drive.generation === this.#state().generation) this.#interrupt(op.id, turn.operationId, "aborted");
 		} finally {
 			signal.removeEventListener("abort", stop);
+			this.#endPreviews(drive);
 			this.#emit({
 				type: "run-end",
 				operations: [op.id]
@@ -1408,9 +1411,16 @@ var DeepSeekHarness = class extends LifecycleCapability {
 	#complete(id, result, update) {
 		const op = this.#operation(id);
 		if (op === void 0 || op.result !== void 0) return;
-		const completed = this.#storage.transactionSync(() => {
-			update?.();
-			return this.#writeResult(op, result);
+		const { completed, messages } = this.#storage.transactionSync(() => {
+			const messages = update?.();
+			return {
+				completed: this.#writeResult(op, result),
+				messages
+			};
+		});
+		for (const message of messages ?? []) this.#emit({
+			type: "message",
+			message
 		});
 		this.#publishResult(completed);
 	}
@@ -1423,6 +1433,7 @@ var DeepSeekHarness = class extends LifecycleCapability {
 			apiKey,
 			baseUrl: options.baseUrl ?? null,
 			recoveryAlarm: false,
+			startPreview: (operationId) => this.#startPreview(operationId),
 			...options.reasoningEffort === void 0 ? {} : { reasoningEffort: options.reasoningEffort },
 			...options.maxTokens === void 0 ? {} : { maxTokens: options.maxTokens },
 			...options.fetchUpstream === void 0 ? {} : { fetchUpstream: options.fetchUpstream },
@@ -1545,7 +1556,10 @@ var DeepSeekHarness = class extends LifecycleCapability {
 				}
 				return completed;
 			});
-			if (drive !== void 0 && targets.some((op) => op.id === drive.id)) drive.controller.abort();
+			if (drive !== void 0 && targets.some((op) => op.id === drive.id)) {
+				drive.controller.abort();
+				this.#endPreviews(drive);
+			}
 			for (const result of results) this.#publishResult(result);
 			for (const turn of turns.values()) await this.#open(turn).then((engine) => engine.cancel(turn.operationId)).catch(() => {});
 		} finally {
@@ -1573,6 +1587,58 @@ var DeepSeekHarness = class extends LifecycleCapability {
 			this.#resetting = false;
 		}
 	}
+	#closePreview(drive) {
+		const preview = drive.previews?.at(-1);
+		if (preview === void 0 || preview.closed) return;
+		preview.closed = true;
+		this.#emit({
+			type: "chunk",
+			chunk: {
+				type: "text-end",
+				id: preview.id
+			}
+		});
+	}
+	#endPreviews(drive) {
+		this.#closePreview(drive);
+		delete drive.previews;
+	}
+	#startPreview(operationId) {
+		const drive = this.#drive;
+		const previews = drive?.previews;
+		if (drive?.engineId !== operationId || previews === void 0 || drive.controller.signal.aborted) return;
+		this.#closePreview(drive);
+		const preview = {
+			id: String(previews.length),
+			text: "",
+			closed: false
+		};
+		return {
+			text: (_part, delta) => {
+				if (drive.previews !== previews || drive.controller.signal.aborted || preview.closed || !delta) return;
+				if (!preview.text) {
+					previews.push(preview);
+					this.#emit({
+						type: "chunk",
+						chunk: {
+							type: "text-start",
+							id: preview.id
+						}
+					});
+				}
+				preview.text += delta;
+				this.#emit({
+					type: "chunk",
+					chunk: {
+						type: "text-delta",
+						id: preview.id,
+						delta
+					}
+				});
+			},
+			thinking: () => {}
+		};
+	}
 	#emit(event) {
 		for (const watcher of this.#watchers) watcher(event);
 	}
@@ -1581,25 +1647,59 @@ var DeepSeekHarness = class extends LifecycleCapability {
 		const closed = Promise.withResolvers();
 		const queued = [];
 		let listener;
-		let delivery = Promise.resolve();
+		let draining = false;
 		let stopped = false;
-		const receive = (event) => {
-			queued.push(event);
-			if (listener !== void 0) send();
-		};
+		let queuedText = 0;
 		const stop = async () => {
 			stopped = true;
+			listener = void 0;
 			queued.length = 0;
+			queuedText = 0;
 			this.#watchers.delete(receive);
 			closed.resolve();
 		};
-		const send = () => {
-			const deliver = listener;
-			if (stopped || deliver === void 0 || queued.length === 0) return;
-			const batch = queued.splice(0);
-			delivery = delivery.then(() => stopped ? void 0 : deliver(batch)).catch(stop);
+		const send = async () => {
+			if (draining || stopped) return;
+			draining = true;
+			try {
+				await Promise.resolve();
+				while (!stopped && listener !== void 0 && queued.length > 0) {
+					const batch = queued.splice(0);
+					queuedText = 0;
+					await listener(batch);
+				}
+			} catch {
+				await stop();
+			} finally {
+				draining = false;
+			}
+		};
+		const receive = (event) => {
+			if (event.type === "chunk" && event.chunk.type === "text-delta") queuedText += event.chunk.delta.length;
+			if (queued.length >= watchEventLimit || queuedText > watchTextLimit) {
+				stop();
+				return;
+			}
+			queued.push(event);
+			if (listener !== void 0) send();
 		};
 		this.#watchers.add(receive);
+		const run = this.#drive;
+		const partial = run?.previews?.flatMap(({ id, text, closed }) => [
+			{
+				type: "text-start",
+				id
+			},
+			{
+				type: "text-delta",
+				id,
+				delta: text
+			},
+			...closed ? [{
+				type: "text-end",
+				id
+			}] : []
+		]);
 		return {
 			state: {
 				messages: this.#storage.sql.exec("SELECT body FROM deepseek_harness_messages WHERE generation = ? ORDER BY sequence", this.#state().generation).toArray().map(({ body }) => JSON.parse(body)),
@@ -1607,9 +1707,13 @@ var DeepSeekHarness = class extends LifecycleCapability {
 					operationId: id,
 					status
 				})),
-				...this.#drive === void 0 ? {} : { run: { operations: [this.#drive.id] } }
+				...run === void 0 || partial === void 0 ? {} : { run: {
+					operations: [run.id],
+					...partial.length > 0 ? { partial } : {}
+				} }
 			},
 			start(next) {
+				if (stopped) return;
 				listener = next;
 				send();
 			},
