@@ -22,6 +22,10 @@ const hostRoute = {
   authorization: null,
   effort: undefined,
 };
+const validImage = {
+  media_type: "image/png",
+  data: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOQDD1BEmIY1TCqYfhqAAAf1jYQ+DKwBwAAAABJRU5ErkJggg==",
+};
 const confirm = { tool: "confirm", refusal: undefined };
 const refused = {
   kind: "refused",
@@ -48,6 +52,7 @@ const emptyUsage = {
 
 it.each([
   { name: "parked tool", answer: confirm, route: hostRoute },
+  { name: "parked tool with inline image history", answer: confirm, route: hostRoute, image: validImage },
   { name: "parked tool with opted-in reasoning", answer: confirm, route: hostRoute, includeReasoning: true },
   { name: "parked tool with reasoning omitted by default", answer: confirm, route: hostRoute, includeReasoning: false },
   { name: "cancellation of a parked tool", answer: confirm, route: hostRoute, cancelAfterPark: true },
@@ -124,7 +129,9 @@ it.each([
             compatibilityDate,
             compatibilityFlags,
             durableObjects: { SESSION: { className: "Session", useSQLite: true } },
+            ...("image" in scenario ? { images: { binding: "IMAGES" } } : {}),
             bindings: {
+              ...("image" in scenario ? { INPUT_IMAGES: [scenario.image] } : {}),
               MULTI_TOOLS: crashDuringResume,
               INCLUDE_REASONING: includeReasoning,
               PROVIDER_ROUTE: {
@@ -143,6 +150,9 @@ it.each([
                 authorization: request.headers.get("authorization"),
               });
               requests.push(await request.text());
+              if ("image" in scenario) {
+                expect(request.headers.get("anthropic-beta") ?? "").not.toContain("files-api");
+              }
               if (requests.length === 2 && continuation === "failed") {
                 return Response.json({
                   type: "error",
@@ -174,6 +184,7 @@ it.each([
         : answer.refusal === "complete" ? refused : { kind: "failed" };
       worker = open();
       const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
+      expect(start.status, await start.clone().text()).toBe(200);
       const initial = await start.json();
       if (crashDuringResume) {
         expect(initial).toMatchObject({
@@ -278,6 +289,15 @@ it.each([
           output_config: { effort: turnEffort ?? route.effort ?? "high" },
           thinking: { type: route.provider === "openrouter" ? "adaptive" : "enabled" },
         });
+      }
+      if ("image" in scenario) {
+        const imageFrom = (request: string) => JSON.parse(request).messages
+          .flatMap(({ content }: { content: Array<unknown> }) => content)
+          .find((part: { type?: string }) => part.type === "image")?.source;
+        const firstImage = imageFrom(requests[0]!);
+        expect(firstImage).toMatchObject({ type: "base64", media_type: "image/jpeg" });
+        expect(Buffer.from(firstImage.data, "base64").subarray(0, 3)).toEqual(Buffer.from([255, 216, 255]));
+        expect(imageFrom(requests[1]!)).toEqual(firstImage);
       }
       if (parked) {
         expect(requests.at(-1)).toContain("confirmed by the caller");

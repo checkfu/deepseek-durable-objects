@@ -2,6 +2,40 @@ import type { StreamChunk } from "./StreamChunk.ts";
 import type { JsonObject } from "./Json.ts";
 import type { DeepSeekStorage } from "./Storage.ts";
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts";
+export declare const deepSeekImageMediaTypes: readonly ["image/png", "image/jpeg", "image/webp", "image/gif"];
+export interface DeepSeekImageInput {
+    readonly media_type: typeof deepSeekImageMediaTypes[number];
+    readonly data: string;
+}
+/** An image was refused before a model request was submitted. */
+export declare class DeepSeekImageAdmissionError extends Error {
+    readonly name = "DeepSeekImageAdmissionError";
+    readonly code: "invalid_image" | "image_preparation_failed";
+    constructor(code: DeepSeekImageAdmissionError["code"], message: string);
+}
+/** The byte-only Cloudflare Images binding used to prepare JPEG input for DeepSeek. */
+export interface DeepSeekImagesBinding {
+    info(stream: ReadableStream<Uint8Array>): Promise<{
+        readonly format: string;
+        readonly width?: number;
+        readonly height?: number;
+    }>;
+    input(stream: ReadableStream<Uint8Array>): {
+        transform(options: {
+            readonly width: number;
+            readonly height: number;
+            readonly fit: "scale-down";
+            readonly background: string;
+        }): {
+            output(options: {
+                readonly format: "image/jpeg";
+                readonly anim: false;
+            }): Promise<{
+                response(): Response;
+            }>;
+        };
+    };
+}
 export type DeepSeekReasoningEffort = "low" | "high" | "max";
 export interface DeepSeekTurn {
     readonly operationId: string;
@@ -11,6 +45,7 @@ export interface DeepSeekTurn {
     readonly systemContext?: string;
     readonly reasoningEffort?: DeepSeekReasoningEffort;
     readonly text: string;
+    readonly images?: ReadonlyArray<DeepSeekImageInput>;
     readonly unpublishedOperationIds: ReadonlyArray<string>;
 }
 interface TranscriptTurn {
@@ -96,6 +131,10 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
     readonly system?: string | null;
     readonly maxTokens?: number;
     readonly contextWindow?: number;
+    /** Enable byte-based image input for a vision model. */
+    readonly imagesBinding?: DeepSeekImagesBinding;
+    /** Maximum number of retained images sent in one model request. */
+    readonly maxRetainedImages?: number;
     /** Include provider reasoning in a finished result. Defaults to false. */
     readonly includeReasoning?: boolean;
     readonly whenParked?: "bypass" | "reject";

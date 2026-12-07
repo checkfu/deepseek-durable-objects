@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects/engine";
+import { DeepSeekImageAdmissionError, openDeepSeekSession } from "@checkfu/deepseek-durable-objects/engine";
 
 const firstTurn = {
   operationId: "turn:1",
@@ -12,18 +12,36 @@ const firstTurn = {
 export class Session extends DurableObject {
   #runtime;
   #holdReview = false;
+  #imageStarted = false;
+  #releaseImage = Promise.withResolvers();
 
   async fetch(request) {
     const { storage } = this.ctx;
-    const turn = { ...firstTurn, provider: this.env.PROVIDER_ROUTE.provider };
+    const turn = {
+      ...firstTurn,
+      provider: this.env.PROVIDER_ROUTE.provider,
+      ...(this.env.INPUT_IMAGES === undefined ? {} : { images: this.env.INPUT_IMAGES }),
+    };
     const { effort, turnEffort } = this.env.PROVIDER_ROUTE;
     const toolNames = this.env.MULTI_TOOLS ? ["confirm", "review"] : ["confirm"];
+    const images = this.env.IMAGES;
+    const binding = images === undefined || (this.env.HOLD_IMAGE !== true && this.env.IMAGE_SERVICE_ERROR !== true) ? images : {
+      info: async (stream) => {
+        if (this.env.IMAGE_SERVICE_ERROR === true) throw new Error("Private image fixture diagnostic 9424.");
+        this.#imageStarted = true;
+        await this.#releaseImage.promise;
+        return images.info(stream);
+      },
+      input: (stream) => images.input(stream),
+    };
     this.#runtime ??= openDeepSeekSession({
       storage,
       sessionId: "workerd-test",
       first: turn,
       apiKey: "fixture",
-      recoveryAlarm: false,
+      recoveryAlarm: this.env.ENABLE_RECOVERY_ALARM === true,
+      ...(binding === undefined ? {} : { imagesBinding: binding }),
+      ...(this.env.MAX_HISTORY_IMAGES === undefined ? {} : { maxRetainedImages: this.env.MAX_HISTORY_IMAGES }),
       ...(this.env.INCLUDE_REASONING ? { includeReasoning: true } : {}),
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
       baseUrl: this.env.PROVIDER_ROUTE.baseUrl,
@@ -46,11 +64,17 @@ export class Session extends DurableObject {
         },
       }),
       tools: {
-        list: async () => toolNames.map((name) => ({
+        list: async () => {
+          if (this.env.HOLD_TOOL_LIST === true) {
+            this.#imageStarted = true;
+            await this.#releaseImage.promise;
+          }
+          return toolNames.map((name) => ({
             name,
             description: "Wait for the caller.",
             parameters: { type: "object", properties: {} },
-        })),
+          }));
+        },
         call: async (_turn, { name }) => {
           if (storage.kv.get("confirmed") !== true) {
             return { kind: "paused", action: { tool: name } };
@@ -68,6 +92,11 @@ export class Session extends DurableObject {
     });
     const runtime = await this.#runtime;
     const path = new URL(request.url).pathname;
+    if (path === "/image-started") return Response.json(this.#imageStarted);
+    if (path === "/release-image") {
+      this.#releaseImage.resolve();
+      return Response.json(null);
+    }
     if (path === "/alarm") return Response.json(await storage.getAlarm());
     if (path === "/model-efforts") {
       const events = await storage.list({ prefix: "dsh-event:workerd-test:" });
@@ -94,7 +123,11 @@ export class Session extends DurableObject {
     }
     const input = path === "/followup"
       ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
-      : { ...turn, ...(turnEffort === undefined ? {} : { reasoningEffort: turnEffort }) };
+      : path === "/third"
+        ? { ...turn, operationId: "turn:3", text: "Read the most recent image." }
+        : path === "/fourth"
+          ? { ...turn, operationId: "turn:4", text: "Continue with the saved text." }
+          : { ...turn, ...(turnEffort === undefined ? {} : { reasoningEffort: turnEffort }) };
     if (path === "/accounting") {
       return Response.json({
         dispatches: storage.kv.get("dispatches"),
@@ -107,7 +140,14 @@ export class Session extends DurableObject {
       if (path === "/answer" || path === "/held-answer") {
         storage.kv.put("confirmed", true);
       }
-      await runtime.submit(input, request.signal);
+      try {
+        await runtime.submit(input, request.signal);
+      } catch (error) {
+        if (!(error instanceof DeepSeekImageAdmissionError)) throw error;
+        return Response.json({ code: error.code, message: error.message }, {
+          status: error.code === "invalid_image" ? 400 : 503,
+        });
+      }
     }
     return Response.json(await runtime.settle(input, request.signal));
   }

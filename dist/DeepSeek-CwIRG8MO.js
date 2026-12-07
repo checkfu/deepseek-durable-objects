@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromise } from "node:util/types";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import "node:buffer";
+import { Buffer as Buffer$1 } from "node:buffer";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as setTimeout$1 } from "node:timers/promises";
 import { homedir } from "node:os";
@@ -12239,8 +12239,101 @@ const ATTACHMENT_ERROR_CODES = [
 	"ATTACHMENT_PROJECTION_UNSUPPORTED",
 	"ATTACHMENT_FILES_UNSUPPORTED"
 ];
-new Set(IMAGE_ADMISSION_ERROR_CODES);
-new Set(ATTACHMENT_ERROR_CODES);
+/** Runtime membership for structurally compatible errors crossing package boundaries. */
+const IMAGE_ADMISSION_ERROR_CODE_SET = new Set(IMAGE_ADMISSION_ERROR_CODES);
+const ATTACHMENT_ERROR_CODE_SET = new Set(ATTACHMENT_ERROR_CODES);
+/**
+* Stable failures suitable for host RPC error mapping. Extends {@link HarnessError}, so a tool
+* result that fails with it records `name` `AttachmentError` and its `code`. Consumers that may
+* receive an error from a duplicate package installation identify it with {@link isAttachmentError},
+* which matches the code instead of the prototype chain.
+*/
+var AttachmentError = class extends HarnessError {
+	/** Stable machine-routing failure code. */
+	code;
+	/**
+	* @param message - human-readable failure description without raw bytes or host paths.
+	* @param code - stable machine-routing code.
+	* @param options - optional chained cause.
+	*/
+	constructor(message, code, options) {
+		super(message, code, options);
+		this.name = "AttachmentError";
+		this.code = code;
+	}
+};
+/**
+* Identify attachment failures by their stable code across duplicate package installations.
+* @param error - failure raised while validating, persisting, or reading an attachment.
+* @returns whether the failure carries a recognized attachment error code.
+*/
+function isAttachmentError(error) {
+	return error instanceof Error && "code" in error && typeof error.code === "string" && ATTACHMENT_ERROR_CODE_SET.has(error.code);
+}
+/**
+* Distinguish caller-correctable image admission failures from storage faults.
+* @param error - failure raised while validating or persisting an image batch.
+* @returns whether the caller can correct the proposed image content or batch.
+*/
+function isImageAdmissionError(error) {
+	return error instanceof Error && "code" in error && typeof error.code === "string" && IMAGE_ADMISSION_ERROR_CODE_SET.has(error.code);
+}
+/** Wire-form admission of base64-encoded image uploads. @module @deepseek-ai/dsh-attachment/admission */
+/** Decode one upload payload while rejecting non-canonical base64 forms. */
+function decodeCanonicalBase64(data, empty, code) {
+	const decoded = Buffer$1.from(data, "base64");
+	if (data.length === 0 && empty === "reject" || decoded.toString("base64") !== data) throw new AttachmentError(code === "INVALID_IMAGE_BASE64" ? "Image upload is not canonical base64." : "File upload is not canonical base64.", code);
+	return new Uint8Array(decoded);
+}
+function decodeBase64(data) {
+	return decodeCanonicalBase64(data, "reject", "INVALID_IMAGE_BASE64");
+}
+/** Store input for one decoded upload. */
+function saveInput(image) {
+	return {
+		data: decodeBase64(image.data),
+		mediaType: image.mediaType,
+		...image.name === void 0 ? {} : { name: image.name }
+	};
+}
+/**
+* Admit one wire image batch: enforce canonical base64 on every member, then
+* delegate batch admission — count and aggregate-byte limits, media-type and
+* per-image validation, ordered commit — to {@link AttachmentStore.saveImages}.
+* The shared entry for every RPC endpoint accepting browser uploads.
+* @param attachments - the deployment attachment store owning batch policy.
+* @param images - base64-encoded uploads in caller order.
+* @returns durable references in the same order as `images`.
+* @throws AttachmentError on a non-canonical payload or a refused batch.
+*/
+async function admitEncodedImages(attachments, images) {
+	return attachments.saveImages(images.map(saveInput));
+}
+/**
+* Admit one wire file upload: enforce canonical base64 (an empty file is a
+* valid zero-byte payload), then delegate verbatim commit to
+* {@link AttachmentStore.saveFile}. The shared entry for every RPC endpoint
+* accepting browser file uploads.
+* @param attachments - the deployment attachment store.
+* @param file - base64-encoded upload and optional display name.
+* @returns the durable content-addressed file reference.
+* @throws AttachmentError on a non-canonical payload or a storage failure.
+*/
+async function admitEncodedFile(attachments, file) {
+	return attachments.saveFile({
+		data: decodeCanonicalBase64(file.data, "accept", "INVALID_FILE_BASE64"),
+		...file.name === void 0 ? {} : { name: file.name }
+	});
+}
+/** Attachment identifier brand. @module @deepseek-ai/dsh-attachment/brand */
+/**
+* Brand a validated storage identifier.
+* @param value - backend-produced opaque identifier.
+* @returns the branded identifier.
+*/
+function AttachmentId(value) {
+	return value;
+}
 /**
 * Brand a validated request-image transformation identifier.
 * @param value - attachment-provider-produced opaque identifier.
@@ -12311,6 +12404,161 @@ function longEdgeDimensions(width, height, longEdge) {
 		height: longEdge
 	};
 }
+/** Durable attachment storage seam (`ctx.attachments`). @module @deepseek-ai/dsh-attachment */
+/** Whether one admission part still carries encoded image bytes. */
+function isEncodedImage(part) {
+	return part.type === "image" && !("attachment" in part);
+}
+/** Whether one admission part references an image an earlier upload stored. */
+function isStoredImage(part) {
+	return part.type === "image" && "attachment" in part;
+}
+/** Refuse one message whose images exceed the configured count or aggregate byte limit. */
+function assertMessageImages(limits, count, bytes) {
+	if (count > limits.maxImagesPerMessage) throw new AttachmentError("Image batch exceeds the configured image-count limit.", "TOO_MANY_IMAGES");
+	if (bytes > limits.maxMessageImageBytes) throw new AttachmentError("Image batch exceeds the configured aggregate image-byte limit.", "IMAGES_TOO_LARGE");
+}
+/** Immutable binary attachment service. Implementations validate bytes before publishing a reference. */
+var AttachmentStore = class extends Service {
+	constructor(ctx) {
+		super(ctx, "attachments");
+	}
+	/**
+	* Validate one ordered image batch before committing any member.
+	* Validation failures start no writes; storage failures return no partial
+	* references, although already published content-addressed objects may stay
+	* unreachable until a future retention policy collects them.
+	* @param inputs - encoded images in their owning message order.
+	* @returns durable references in the exact input order.
+	*/
+	validateImageBatch(inputs) {
+		const limits = this.imageLimits;
+		assertMessageImages(limits, inputs.length, inputs.reduce((sum, input) => sum + input.data.byteLength, 0));
+		for (const input of inputs) if (!limits.mediaTypes.includes(input.mediaType)) throw new AttachmentError(`Image type ${input.mediaType} is not accepted by this deployment.`, "UNSUPPORTED_IMAGE_TYPE");
+	}
+	/**
+	* Validate and durably commit one ordered image batch.
+	* @param inputs - encoded images in owning-message order.
+	* @returns durable normalized attachment references in the same order after every member succeeds.
+	*/
+	async saveImages(inputs) {
+		this.validateImageBatch(inputs);
+		for (const input of inputs) await this.validateImage(input);
+		const refs = [];
+		for (const input of inputs) refs.push(await this.saveImage(input));
+		return refs;
+	}
+	/**
+	* Admit one Host prompt and replace each encoded image with its durable reference.
+	* Text, durable file references, and already stored images pass through unchanged.
+	* Every image part counts toward `maxImagesPerMessage` and `maxMessageImageBytes`;
+	* a stored image counts the bytes of the upload that stored it. Refused content
+	* starts no writes. A prompt without encoded images performs no storage operation.
+	* @param content - prompt parts in message order after upload receipt resolution.
+	* @returns admitted prompt parts in the same order as `content`.
+	* @throws AttachmentError when the image batch is refused.
+	*/
+	async admitPromptContent(content) {
+		const encoded = content.filter(isEncodedImage);
+		const stored = content.filter(isStoredImage);
+		if (stored.length > 0) assertMessageImages(this.imageLimits, encoded.length + stored.length, encoded.reduce((sum, part) => sum + Buffer$1.byteLength(part.data, "base64"), 0) + stored.reduce((sum, part) => sum + part.encodedBytes, 0));
+		const refs = encoded.length === 0 ? [] : await admitEncodedImages(this, encoded);
+		let next = 0;
+		return content.map((part) => {
+			if (part.type === "text") return {
+				type: "text",
+				text: part.text
+			};
+			if (part.type === "file") return {
+				type: "file",
+				attachment: part.attachment
+			};
+			if ("attachment" in part) return {
+				type: "image",
+				attachment: part.attachment
+			};
+			return {
+				type: "image",
+				attachment: refs[next++]
+			};
+		});
+	}
+	/**
+	* Decode and durably commit one canonical base64 file upload.
+	* @param input - canonical base64 bytes and optional display name.
+	* @returns the durable content-addressed file reference.
+	* @throws AttachmentError when the encoding or storage operation is refused.
+	*/
+	admitEncodedFile(input) {
+		return admitEncodedFile(this, input);
+	}
+	/**
+	* Identify a failure emitted by this attachment capability by its stable code.
+	* @param error - value caught from an attachment operation.
+	* @returns whether the value is an attachment failure.
+	*/
+	isAttachmentError(error) {
+		return isAttachmentError(error);
+	}
+	/**
+	* Locate the provider-owned normalized object in the harness host filesystem.
+	* @param ref - durable normalized attachment reference.
+	* @returns an absolute host path, or undefined when this backend is not host-file-backed.
+	* @throws an AttachmentError when the durable reference is invalid.
+	*/
+	imageHostPath(ref) {}
+	/**
+	* Durably commit one file byte-for-byte before its owning session event is
+	* appended. Files carry no admission limits: any byte content and length is
+	* accepted, and the stored object is the exact submitted bytes. Backends
+	* without verbatim file storage keep this default rejection.
+	* @param input - exact bytes and optional display name.
+	* @returns the durable content-addressed file reference.
+	*/
+	saveFile(input) {
+		return Promise.reject(new AttachmentError("The mounted attachment provider cannot store verbatim files.", "ATTACHMENT_FILES_UNSUPPORTED"));
+	}
+	/**
+	* Durably commit one file byte-for-byte from bounded chunks. Providers must
+	* apply backpressure and must not collect the complete file in memory.
+	* Backends without streamed verbatim storage keep this default rejection.
+	* @param input - ordered exact bytes, optional cancellation, and display name.
+	* @returns the durable content-addressed file reference.
+	*/
+	saveFileStream(input) {
+		return Promise.reject(new AttachmentError("The mounted attachment provider cannot stream verbatim files.", "ATTACHMENT_FILES_UNSUPPORTED"));
+	}
+	/**
+	* Read and verify one verbatim stored file as bounded chunks. Providers must
+	* not collect the complete file in memory. Backends without verbatim file
+	* reads keep this default rejection.
+	* @param ref - durable file reference from the session log.
+	* @param signal - optional cancellation for backend reads and verification work.
+	* @returns exact file bytes in order; integrity failures reject the iteration.
+	*/
+	async *readFileStream(ref, signal) {
+		signal?.throwIfAborted();
+		await Promise.reject(new AttachmentError("The mounted attachment provider cannot read verbatim files.", "ATTACHMENT_FILES_UNSUPPORTED"));
+	}
+	/**
+	* Locate the verbatim stored file object in the harness host filesystem.
+	* @param ref - durable file reference.
+	* @returns an absolute host path, or undefined when this backend is not host-file-backed.
+	* @throws an AttachmentError when the durable reference is invalid.
+	*/
+	fileHostPath(ref) {}
+	/**
+	* Generate or read one deterministic model-request version from the stored normalized image.
+	* @param ref - durable provider-independent normalized attachment reference.
+	* @param target - route-chosen dimensions and byte target; an unmet byte target yields the smallest ladder output.
+	* @param signal - optional cancellation.
+	* @returns request bytes and the cache/upload identity covering every transform input.
+	*/
+	readImageRequest(ref, target, signal) {
+		signal?.throwIfAborted();
+		return Promise.reject(new AttachmentError("The mounted attachment provider cannot derive model-request images.", "ATTACHMENT_PROJECTION_UNSUPPORTED"));
+	}
+};
 // node_modules/@deepseek-ai/dsh-atomic-write/lib/index.js
 /**
 * Zero-dependency atomic file replacement and writer coordination.
@@ -18101,6 +18349,182 @@ const inject = ["tools"];
 function apply(ctx) {
 	ctx.tools.setExecutor(new NativeToolExecutor(ctx));
 }
+// src/Types.ts
+const deepSeekImageMediaTypes = [
+	"image/png",
+	"image/jpeg",
+	"image/webp",
+	"image/gif"
+];
+/** An image was refused before a model request was submitted. */
+var DeepSeekImageAdmissionError = class extends Error {
+	name = "DeepSeekImageAdmissionError";
+	code;
+	constructor(code, message) {
+		super(message);
+		this.code = code;
+	}
+};
+// src/Images.ts
+const inputLimits = {
+	maxImageBytes: 1125e3,
+	maxImagesPerMessage: 8,
+	maxMessageImageBytes: 1125e3,
+	maxImagePixels: 16777216,
+	maxImageDimension: 4096,
+	mediaTypes: deepSeekImageMediaTypes
+};
+const jpeg = "image/jpeg";
+const sha256 = async (data) => Buffer$1.from(await crypto.subtle.digest("SHA-256", data)).toString("hex");
+const stream = (data) => new Blob([Uint8Array.from(data)]).stream();
+const imageInputMessage = "The image could not be admitted. Check its format and size.";
+const imageServiceMessage = "The image could not be prepared. Try again.";
+const invalidImage = (message = imageInputMessage) => new DeepSeekImageAdmissionError("invalid_image", message);
+const imageServiceError = (error) => {
+	const code = typeof error === "object" && error !== null && "code" in error ? error.code : void 0;
+	if (code === 9412 || code === 9413 || code === 9520 || error instanceof Error && /\b(?:9412|9413|9520)\b/u.test(error.message)) return invalidImage();
+	return new DeepSeekImageAdmissionError("image_preparation_failed", imageServiceMessage);
+};
+const dimensions = ({ width, height }) => {
+	if (width === void 0 || height === void 0 || !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) throw invalidImage();
+	return {
+		width,
+		height
+	};
+};
+var DurableImages = class extends AttachmentStore {
+	imageLimits = inputLimits;
+	storage;
+	session;
+	images;
+	admission;
+	constructor(context, storage, session, images) {
+		super(context);
+		this.storage = storage;
+		this.session = session;
+		this.images = images;
+	}
+	async admit(inputs, signal) {
+		if (inputs.length > inputLimits.maxImagesPerMessage || inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) throw invalidImage("The image batch exceeds the DeepSeek input limit.");
+		signal.throwIfAborted();
+		this.admission = signal;
+		try {
+			const encoded = inputs.map(({ media_type, data }) => ({
+				mediaType: media_type,
+				data
+			}));
+			return (await admitEncodedImages(this, encoded)).map((attachment) => ({
+				type: "image",
+				attachment
+			}));
+		} catch (error) {
+			signal.throwIfAborted();
+			if (isImageAdmissionError(error)) throw invalidImage();
+			throw error;
+		} finally {
+			this.admission = void 0;
+		}
+	}
+	key(id) {
+		return `dsh-image:${JSON.stringify([this.session, id])}`;
+	}
+	async normalize(data, width, height) {
+		try {
+			const response = (await this.images.input(stream(data)).transform({
+				width,
+				height,
+				fit: "scale-down",
+				background: "#ffffff"
+			}).output({
+				format: jpeg,
+				anim: false
+			})).response();
+			if (response.ok && response.headers.get("content-type") === jpeg) {
+				const bytes = new Uint8Array(await response.arrayBuffer());
+				const info = await this.images.info(stream(bytes));
+				if (info.format === jpeg && bytes.length <= inputLimits.maxImageBytes) return {
+					bytes,
+					...dimensions(info)
+				};
+			}
+		} catch (error) {
+			throw imageServiceError(error);
+		}
+		throw new DeepSeekImageAdmissionError("image_preparation_failed", imageServiceMessage);
+	}
+	async prepare(input, signal) {
+		const info = await this.images.info(stream(input.data)).catch((error) => {
+			throw imageServiceError(error);
+		});
+		const { width, height } = dimensions(info);
+		if (info.format !== input.mediaType || width > inputLimits.maxImageDimension || height > inputLimits.maxImageDimension || width * height > inputLimits.maxImagePixels) throw invalidImage();
+		signal?.throwIfAborted();
+		const normalized = await this.normalize(input.data, Math.min(width, 1024), Math.min(height, 1024));
+		return {
+			ref: {
+				attachmentId: AttachmentId(await sha256(normalized.bytes)),
+				mediaType: jpeg,
+				bytes: normalized.bytes.length,
+				width: normalized.width,
+				height: normalized.height
+			},
+			data: normalized.bytes
+		};
+	}
+	async validateImage(input) {
+		this.validateImageBatch([input]);
+		await this.prepare(input);
+	}
+	async saveImage(input) {
+		this.validateImageBatch([input]);
+		const entry = await this.prepare(input);
+		this.storage.kv.put(this.key(entry.ref.attachmentId), entry);
+		return entry.ref;
+	}
+	async saveImages(inputs) {
+		this.validateImageBatch(inputs);
+		const signal = this.admission;
+		const entries = await Promise.all(inputs.map((input) => this.prepare(input, signal)));
+		signal?.throwIfAborted();
+		this.validateImageBatch(entries.map(({ data }) => ({
+			data,
+			mediaType: jpeg
+		})));
+		this.storage.transactionSync(() => {
+			for (const entry of entries) this.storage.kv.put(this.key(entry.ref.attachmentId), entry);
+		});
+		return entries.map(({ ref }) => ref);
+	}
+	async readImage(ref, signal) {
+		signal?.throwIfAborted();
+		const entry = this.storage.kv.get(this.key(ref.attachmentId));
+		if (entry === void 0 || entry.ref.mediaType !== ref.mediaType || entry.data.length !== ref.bytes || entry.ref.width !== ref.width || entry.ref.height !== ref.height || await sha256(Uint8Array.from(entry.data)) !== ref.attachmentId) throw new Error("The stored DeepSeek image does not match its reference.");
+		signal?.throwIfAborted();
+		return entry;
+	}
+	async readImageRequest(ref, target, signal) {
+		const { data } = await this.readImage(ref, signal);
+		const image = target.width < ref.width || target.height < ref.height ? await this.normalize(data, target.width, target.height) : {
+			bytes: Uint8Array.from(data),
+			width: ref.width,
+			height: ref.height
+		};
+		signal?.throwIfAborted();
+		if (image.bytes.length > target.maxBytes) throw new RangeError("The DeepSeek image is larger than this model accepts.");
+		return {
+			variantId: ImageVariantId(await sha256(image.bytes)),
+			attachment: ref,
+			data: image.bytes,
+			width: image.width,
+			height: image.height,
+			bytes: image.bytes.length,
+			mediaType: jpeg,
+			depth: "uchar",
+			space: "srgb",
+			hasAlpha: false
+		};
+	}
+};
 // src/History.ts
 const latestSegment = (operation) => typeof operation === "number" ? operation : operation.continuations?.at(-1) ?? operation;
 const operationStart = (operation) => typeof operation === "number" ? operation : operation.start;
@@ -18513,6 +18937,8 @@ const openDeepSeekSession = async (options) => {
 	const contextWindow = options.contextWindow ?? 1e6;
 	if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) throw new RangeError("DeepSeek model token settings must be positive safe integers.");
 	const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
+	const preparationCancellation = (operationId) => `dsh-cancelled-preparation:${JSON.stringify([options.sessionId, operationId])}`;
+	const wasPreparationCancelled = (operationId) => storage.kv.get(preparationCancellation(operationId)) === true;
 	const readOperation = (operationId) => storage.kv.get(key(operationId));
 	const wasCancelled = (operation) => typeof operation !== "number" && operation?.cancelledSession === options.sessionId;
 	const readParked = (operationId) => {
@@ -18529,14 +18955,19 @@ const openDeepSeekSession = async (options) => {
 	await host.plugin(lib_exports);
 	await host.plugin(AgentRegistry);
 	await host.plugin(durableSessionLog(storage));
+	const images = options.imagesBinding === void 0 ? void 0 : new DurableImages(host, storage, options.sessionId, options.imagesBinding);
 	const connection = resolveAdapterOptions({
 		baseURL: baseUrl,
 		defaultContextWindow: contextWindow,
 		...options.reasoningEffort === void 0 ? {} : { reasoningEffort: options.reasoningEffort },
 		maxTokens,
+		...options.maxRetainedImages === void 0 ? {} : {
+			maxImagesPerRequest: options.maxRetainedImages,
+			imageOffloadCountQuantum: 1
+		},
 		models: [{
 			id: model,
-			inputModalities: ["text"],
+			inputModalities: images === void 0 ? ["text"] : ["text", "image"],
 			contextWindow
 		}]
 	});
@@ -18569,16 +19000,47 @@ const openDeepSeekSession = async (options) => {
 		if (current === void 0) throw new Error("No active turn owns the provider stream.");
 		return current.recordStream(chunks);
 	};
+	const boundedImageRequest = (call) => {
+		if (images === void 0) return call;
+		let remove = requiredImageOffload(call.messages, {
+			representation: "base64",
+			maxBytes: connection.maxInlineRequestImageBytes,
+			maxImages: connection.maxImagesPerRequest,
+			byteQuantum: connection.inlineImageOffloadByteQuantum,
+			countQuantum: connection.imageOffloadCountQuantum
+		}, (block) => block.attachment.bytes);
+		if (remove === 0) return call;
+		const messages = call.messages.map((message) => ({
+			...message,
+			content: message.content.map((block) => {
+				if (remove === 0 || block.type !== "image" || block.offloaded === true) return block;
+				remove--;
+				return {
+					...block,
+					offloaded: true
+				};
+			})
+		}));
+		return {
+			...call,
+			messages
+		};
+	};
 	class MeteredAdapter extends DeepSeekAdapter {
 		async prepareCall(...args) {
 			const call = await super.prepareCall(...args);
 			return {
 				...call,
-				stream: (options) => recordStream(call.stream(options))
+				stream: (options) => recordStream(call.stream(boundedImageRequest(options)))
 			};
 		}
 		stream(options) {
-			return recordStream(super.stream(options));
+			return recordStream(super.stream(boundedImageRequest(options)));
+		}
+	}
+	class InlineFiles extends DeepSeekFileStore {
+		async ensureUploaded() {
+			throw new Error("DeepSeek provider file uploads are disabled.");
 		}
 	}
 	const adapter = new MeteredAdapter({
@@ -18592,7 +19054,10 @@ const openDeepSeekSession = async (options) => {
 				}
 			};
 		},
-		resolveFiles: () => new DeepSeekFileStore({ fetch }),
+		resolveFiles: () => new InlineFiles({ fetch: async () => {
+			throw new Error("DeepSeek image uploads are disabled in the Durable Object runtime.");
+		} }),
+		...images === void 0 ? {} : { resolveAttachments: () => images },
 		resolveAuth: async () => ({ headers: provider === "openrouter" ? { authorization: `Bearer ${options.apiKey ?? ""}` } : { "x-api-key": options.apiKey ?? "" } }),
 		resolveUserId: () => anonymousId,
 		prepareExtensions: async () => ({
@@ -18838,10 +19303,11 @@ const openDeepSeekSession = async (options) => {
 		await log.flush();
 		storage.kv.put(receipt, true);
 	};
-	const wake = async (handle, request, segment, message) => {
+	const wake = async (handle, request, segment, message, beforeDispatch) => {
 		const active = () => current?.request === request;
 		const openRequestObserver = options.modelRequests?.(request, active);
 		const legacy = options.recordRequests?.(request, active);
+		if (beforeDispatch !== void 0 && !beforeDispatch()) return;
 		current = {
 			request,
 			handle,
@@ -18949,6 +19415,12 @@ const openDeepSeekSession = async (options) => {
 		const parked = cancelParked(operationId);
 		const live = current;
 		const stopping = live?.request.operationId === operationId;
+		const admission = submitting?.operationId === operationId ? submitting.imageAdmission : void 0;
+		if (admission !== void 0 && !stopping && !admission.signal.aborted) {
+			storage.kv.put(preparationCancellation(operationId), true);
+			admission.abort();
+			return true;
+		}
 		if (stopping) {
 			live.handle.agent.cancel({ kind: "user" });
 			await finish(live.handle);
@@ -18960,22 +19432,26 @@ const openDeepSeekSession = async (options) => {
 		return stopping || parked;
 	};
 	return {
-		submit: async (request, signal) => {
-			signal.throwIfAborted();
-			if (maintenance !== void 0) await maintenance;
-			signal.throwIfAborted();
+		submit: async (request, callerSignal) => {
+			callerSignal.throwIfAborted();
 			const operation = readOperation(request.operationId);
 			const parked = readParked(request.operationId);
-			if (options.apiKey === null || wasCancelled(operation) || operation !== void 0 && parked === void 0) return;
+			if (options.apiKey === null || wasCancelled(operation) || wasPreparationCancelled(request.operationId) || operation !== void 0 && parked === void 0) return;
 			const activeOperationId = current?.request.operationId ?? submitting?.operationId;
 			if (activeOperationId === request.operationId) return;
 			if (activeOperationId !== void 0) throw new Error("The DeepSeek agent is not available for submission.");
+			const inputImages = request.images ?? [];
+			const admission = operation === void 0 && inputImages.length > 0 ? new AbortController() : void 0;
+			const signal = admission === void 0 ? callerSignal : AbortSignal.any([callerSignal, admission.signal]);
 			const completion = Promise.resolve().then(async () => {
-				if (options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
+				if (maintenance !== void 0) await maintenance;
+				signal.throwIfAborted();
+				if (admission === void 0 && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
 				signal.throwIfAborted();
 				const handle = await getAgent();
 				await repairCancelled(handle, signal);
 				if (operation === void 0 && options.whenParked === "reject") await checkParked(request);
+				signal.throwIfAborted();
 				const tools = await options.tools.list(request, signal);
 				signal.throwIfAborted();
 				if (wasCancelled(readOperation(request.operationId))) return;
@@ -18984,6 +19460,20 @@ const openDeepSeekSession = async (options) => {
 					if (typeof operation !== "number" && parked !== void 0) await resume(request, operation, parked, handle, signal);
 					return;
 				}
+				const text = {
+					type: "text",
+					text: request.text
+				};
+				let content = [text];
+				if (inputImages.length > 0) {
+					if (images === void 0) throw new DeepSeekImageAdmissionError("image_preparation_failed", "Configure an Images binding and a vision model to send images to DeepSeek.");
+					const admitted = await images.admit(inputImages, signal);
+					content = [...request.text === "" ? [] : [text], ...admitted];
+				}
+				const message = createUserMessage({
+					content,
+					source: { kind: "user" }
+				});
 				const unpublished = request.unpublishedOperationIds.flatMap((operationId) => {
 					const old = readOperation(operationId);
 					return old === void 0 ? [] : [old];
@@ -18996,25 +19486,26 @@ const openDeepSeekSession = async (options) => {
 				omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
 				await seedPublishedHistory(handle, signal);
 				if (cancellationPending) await repairCancelled(handle, signal);
+				if (admission !== void 0 && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
 				signal.throwIfAborted();
-				const message = createUserMessage({
-					content: [{
-						type: "text",
-						text: request.text
-					}],
-					source: { kind: "user" }
-				});
 				const segment = {
 					start: handle.agent.session.seq,
 					messageId: message.id
 				};
 				storage.kv.put(key(request.operationId), segment);
-				await wake(handle, request, segment, message);
+				await wake(handle, request, segment, message, () => {
+					delete submission.imageAdmission;
+					return !signal.aborted;
+				});
+			}).catch((error) => {
+				if (!admission?.signal.aborted) throw error;
 			});
-			submitting = {
+			const submission = {
 				operationId: request.operationId,
-				completion
+				completion,
+				...admission === void 0 ? {} : { imageAdmission: admission }
 			};
+			submitting = submission;
 			try {
 				await completion;
 			} finally {
@@ -19023,7 +19514,7 @@ const openDeepSeekSession = async (options) => {
 		},
 		settle: async (request, signal) => {
 			if (options.apiKey === null) return { kind: "missing-credentials" };
-			if (wasCancelled(readOperation(request.operationId))) {
+			if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) {
 				await repairWhenIdle(signal);
 				return {
 					kind: "interrupted",
@@ -19035,10 +19526,13 @@ const openDeepSeekSession = async (options) => {
 				signal.throwIfAborted();
 			}
 			const operation = readOperation(request.operationId);
-			if (operation === void 0) return null;
+			if (operation === void 0) return wasPreparationCancelled(request.operationId) ? {
+				kind: "interrupted",
+				cause: "cancelled"
+			} : null;
 			if (current?.request.operationId === request.operationId) await finish(current.handle);
 			else await getAgent();
-			if (wasCancelled(readOperation(request.operationId))) {
+			if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) {
 				await repairWhenIdle(signal);
 				return {
 					kind: "interrupted",
@@ -19070,4 +19564,4 @@ const openDeepSeekSession = async (options) => {
 		abort: cancel
 	};
 };
-export { openDeepSeekSession as n, DeepSeekBusy as t };
+export { openDeepSeekSession as n, DeepSeekImageAdmissionError as r, DeepSeekBusy as t };
