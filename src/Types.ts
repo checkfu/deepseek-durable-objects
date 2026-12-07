@@ -57,6 +57,8 @@ export type DeepSeekTurnOutcome<Action> =
   | {
       readonly kind: "finished";
       readonly text: string;
+      /** Reasoning returned by the provider for this operation, when requested. */
+      readonly reasoningText?: string;
       readonly startedAt?: number;
       readonly outputLimited: boolean;
       readonly usage: Usage;
@@ -83,6 +85,8 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
   readonly system?: string | null;
   readonly maxTokens?: number;
   readonly contextWindow?: number;
+  /** Include provider reasoning in a finished result. Defaults to false. */
+  readonly includeReasoning?: boolean;
   readonly whenParked?: "bypass" | "reject";
   readonly publishedSeed?: ReadonlyArray<TranscriptTurn>;
   readonly systemInstructions?: string;

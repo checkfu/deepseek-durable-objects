@@ -1,18 +1,23 @@
 type Tool = { id: string; name: string };
 type Answer = ({ text: string } | { tool: string } | { tools: ReadonlyArray<Tool> }) & {
   refusal?: "complete" | "incomplete" | undefined;
+  reasoning?: string;
 };
 
 export const scriptedMessage = (request: number, answer: Answer): Response => {
-  const { refusal } = answer;
+  const { refusal, reasoning } = answer;
   const tools = "tools" in answer ? answer.tools
     : "tool" in answer ? [{ id: "toolu_confirmation", name: answer.tool }] : [];
-  const blocks = "text" in answer
+  const content = "text" in answer
     ? [{ start: { type: "text", text: "" }, delta: { type: "text_delta", text: answer.text } }]
     : tools.map(({ id, name }) => ({
       start: { type: "tool_use", id, name, input: {} },
       delta: { type: "input_json_delta", partial_json: "{}" },
     }));
+  const blocks = reasoning === undefined ? content : [
+    { start: { type: "thinking", thinking: "" }, delta: { type: "thinking_delta", thinking: reasoning } },
+    ...content,
+  ];
   const frames = [
     {
       type: "message_start",

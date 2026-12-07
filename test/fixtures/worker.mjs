@@ -24,6 +24,7 @@ export class Session extends DurableObject {
       first: turn,
       apiKey: "fixture",
       recoveryAlarm: false,
+      ...(this.env.INCLUDE_REASONING ? { includeReasoning: true } : {}),
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
       baseUrl: this.env.PROVIDER_ROUTE.baseUrl,
       fetchUpstream: (input, init) => {

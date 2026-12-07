@@ -18451,7 +18451,7 @@ const publicFailure = ({ code, status }) => {
 	};
 };
 const messageText = (part) => part?.message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") ?? "";
-const resultOf = (events, prior) => {
+const resultOf = (events, priorParts, includeReasoning) => {
 	const reason = events.find((event) => event.type === "turn/end")?.data.reason;
 	if (reason === void 0 || reason.kind === "interrupted") return {
 		kind: "interrupted",
@@ -18466,6 +18466,7 @@ const resultOf = (events, prior) => {
 			...partialText === "" ? {} : { partialText }
 		};
 	}
+	const prior = usageOf(priorParts);
 	if (reason.kind === "error") {
 		const error = publicFailure(reason.error);
 		if (reason.error.code === "CONTENT_REFUSED") {
@@ -18492,9 +18493,11 @@ const resultOf = (events, prior) => {
 	const firstChunk = assistant?.stream[0];
 	const startedAt = firstChunk?.type === "chunk" ? firstChunk.time : firstChunk?.time0;
 	const usage = usageOf(parts);
+	const reasoningText = includeReasoning ? [...priorParts, ...parts].flatMap(({ message }) => message.content.flatMap((block) => block.type === "reasoning" && block.text.length > 0 ? [block.text] : [])).join("\n") : "";
 	return {
 		kind: "finished",
 		text: messageText(assistant),
+		...reasoningText === "" ? {} : { reasoningText },
 		...startedAt === void 0 ? {} : { startedAt },
 		outputLimited: reason.kind === "max-tokens",
 		usage,
@@ -19043,16 +19046,15 @@ const openDeepSeekSession = async (options) => {
 			const events = await readLog(offset, signal);
 			const latest = segmentEvents(events, offset, segment);
 			const all = operationEvents(events, offset, settled);
-			const priorEvents = all.slice(0, all.length - latest.length);
-			const prior = usageOf(assistantParts(priorEvents));
-			if (parked === void 0) return resultOf(latest, prior);
+			const priorParts = assistantParts(all.slice(0, all.length - latest.length));
+			if (parked === void 0) return resultOf(latest, priorParts, options.includeReasoning === true);
 			const calls = parked.tools.flatMap(({ action }) => action === null ? [] : [action]);
 			const usage = usageOf(assistantParts(latest));
 			return {
 				kind: "paused",
 				calls,
 				usage,
-				totalUsage: addUsage(prior, usage)
+				totalUsage: addUsage(usageOf(priorParts), usage)
 			};
 		},
 		cancel,

@@ -8,6 +8,8 @@ Call `submit` and `settle` with the same operation ID. Drive recovery through th
 
 Read `totalUsage` for the whole operation and `usage` for the latest segment. An interrupted turn reports its cause and any saved partial text. Preview text is provisional until the turn settles.
 
+Set `includeReasoning: true` to read the provider's reasoning as `reasoningText` on a finished operation. The field includes reasoning from segments before an approval and is absent when the provider returned none.
+
 The engine saves a parked tool's outcome after it returns. It may call that tool again if the isolate stops inside its callback. Use `DeepSeekHarness` or a host-owned dispatch journal for tools with side effects.
 
 The [engine Worker example](../examples/worker/) shows the raw alarm and HTTP integration.
