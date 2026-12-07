@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Set reasoning effort on an individual engine turn without changing the default for later turns.
+- DeepSeekHarness watches stream reply text. A watcher that reconnects during a running turn sees its current text.
 
 ## 0.0.5
 

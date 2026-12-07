@@ -7,6 +7,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { rolldown } from "rolldown";
 import { expect, it } from "vitest";
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
+import type { SessionEvent, SessionWatch } from "agents/experimental/channels";
 
 type Answer = Parameters<typeof scriptedMessage>[1];
 type Bindings = {
@@ -23,7 +24,7 @@ type Session = {
 };
 
 async function withHarness(
-  respond: (request: string, count: number) => Answer | Promise<Answer>,
+  respond: (request: string, count: number) => Answer | Response | Promise<Answer | Response>,
   run: (session: Session) => Promise<void>,
   bindings: Bindings = {},
 ) {
@@ -49,7 +50,8 @@ async function withHarness(
         expect(request.headers.get("x-api-key")).toBe("fixture");
         expect(request.headers.get("authorization")).toBeNull();
       }
-      return scriptedMessage(requests.length, await respond(body, requests.length));
+      const result = await respond(body, requests.length);
+      return result instanceof Response ? result : scriptedMessage(requests.length, result);
     },
   }));
   let worker: Miniflare | undefined;
@@ -89,6 +91,139 @@ async function withHarness(
 type Approval = { approvalId: string; toolName: string };
 const approval = (call: Approval, approved = true) =>
   ({ type: "approval", approvalId: call.approvalId, approved });
+
+async function holdReply(count: number, text: string, release: Promise<void>) {
+  const response = scriptedMessage(count, { text });
+  const events = await response.text();
+  const boundary = events.indexOf("event: content_block_stop");
+  expect(boundary).toBeGreaterThan(0);
+  let cancelled = false;
+  return new Response(new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const bytes = new TextEncoder();
+      controller.enqueue(bytes.encode(events.slice(0, boundary)));
+      await release;
+      if (cancelled) return;
+      controller.enqueue(bytes.encode(events.slice(boundary)));
+      controller.close();
+    },
+    cancel() { cancelled = true; },
+  }), { headers: response.headers });
+}
+
+it("streams text to live and reconnecting watchers and keeps only committed messages in the watch transcript", async () => {
+  const release = Promise.withResolvers<void>();
+  const text = "Partial reply.";
+  try {
+    await withHarness((_body, count) => holdReply(count, text, release.promise), async ({ request, restart, upstream }) => {
+      await request("watch-open/early");
+      expect(await request("submit/first", "Say something.")).toMatchObject({ accepted: true });
+      const observed = () => request("watch-events/early") as Promise<SessionEvent[]>;
+      await expect.poll(observed).toContainEqual({
+        type: "chunk", chunk: { type: "text-delta", id: "0", delta: text },
+      });
+      const late = await request("watch-open/late") as SessionWatch["state"];
+      expect(late.run?.operations).toEqual(["first"]);
+      expect(late.run?.partial).toEqual([
+        { type: "text-start", id: "0" }, { type: "text-delta", id: "0", delta: text },
+      ]);
+      expect(late.messages).toHaveLength(1);
+      release.resolve();
+      expect(await request("wait/first")).toMatchObject({ status: "done", text });
+      const closing = { type: "run-end", operations: ["first"] };
+      await expect.poll(observed).toContainEqual(closing);
+      await expect.poll(() => request("watch-events/late")).toContainEqual(closing);
+      const earlyEvents = await request("watch-close/early") as SessionEvent[];
+      const lateEvents = await request("watch-close/late") as SessionEvent[];
+      expect(earlyEvents.filter((event) =>
+        (event.type === "message" && event.message.role === "assistant") ||
+        (event.type === "operation" && event.status.status === "done"),
+      ).map(({ type }) => type)).toEqual(["message", "operation"]);
+      expect(earlyEvents.flatMap((event) => event.type === "chunk" ? [event.chunk] : [])).toEqual([
+        { type: "text-start", id: "0" }, { type: "text-delta", id: "0", delta: text }, { type: "text-end", id: "0" },
+      ]);
+      expect(lateEvents.flatMap((event) => event.type === "chunk" ? [event.chunk] : [])).toEqual([
+        { type: "text-end", id: "0" },
+      ]);
+      await restart();
+      const saved = await request("watch-open/restarted") as SessionWatch["state"];
+      expect(saved.run).toBeUndefined();
+      expect(saved.messages.filter(({ role }) => role === "assistant")).toEqual([
+        expect.objectContaining({ parts: [{ type: "text", text }] }),
+      ]);
+      await request("watch-close/restarted");
+      expect(upstream).toHaveLength(1);
+    });
+  } finally {
+    release.resolve();
+  }
+});
+
+it("closes an interrupted watch part without publishing it or re-sending the model request", async () => {
+  const release = Promise.withResolvers<void>();
+  const text = "Unfinished thought.";
+  try {
+    await withHarness((_body, count) => count === 1
+      ? holdReply(count, text, release.promise)
+      : { text: "New reply." }, async ({ request, restart, upstream }) => {
+      await request("watch-open/live");
+      await request("submit/first", "Start a reply.");
+      const events = () => request("watch-events/live") as Promise<SessionEvent[]>;
+      await expect.poll(events).toContainEqual({
+        type: "chunk", chunk: { type: "text-delta", id: "0", delta: text },
+      });
+      expect(await request("abort/first")).toBe(true);
+      release.resolve();
+      expect(await request("wait/first")).toMatchObject({ status: "unanswered", reason: "interrupted" });
+      const detached = await request("watch-open/detached") as SessionWatch["state"];
+      expect(detached.run).toBeUndefined();
+      await request("watch-close/detached");
+      await expect.poll(events).toContainEqual({ type: "run-end", operations: ["first"] });
+      const observed = await request("watch-close/live") as SessionEvent[];
+      expect(observed.filter((event) =>
+        (event.type === "chunk" && event.chunk.type === "text-end") ||
+        (event.type === "operation" && event.status.status === "unanswered"),
+      ).map(({ type }) => type)).toEqual(["chunk", "operation"]);
+      expect(observed.some((event) => event.type === "message" && event.message.role === "assistant")).toBe(false);
+      await restart();
+      expect(await request("submit/first", "Duplicate.")).toMatchObject({ accepted: false });
+      expect(await request("transcript")).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: "assistant" }),
+      ]));
+      await request("submit/next", "A new question.");
+      expect(await request("wait/next")).toMatchObject({ status: "done", text: "New reply." });
+      expect(upstream).toHaveLength(2);
+      expect(upstream[1]).not.toContain(text);
+    });
+  } finally {
+    release.resolve();
+  }
+});
+
+it("closes a stalled watcher and lets it reconnect from the committed transcript", async () => {
+  const replies = 700;
+  await withHarness(async (_body, count) => {
+    const response = scriptedMessage(count, { text: "x" });
+    const events = await response.text();
+    const delta = events.split("\n\n").find((frame) => frame.startsWith("event: content_block_delta"));
+    expect(delta).toBeDefined();
+    return new Response(events.replace(delta!, () => Array(replies).fill(delta).join("\n\n")), {
+      headers: response.headers,
+    });
+  }, async ({ request, upstream }) => {
+    await request("watch-open/stalled", {});
+    await request("submit/first", "Start a reply.");
+    expect(await request("wait/first")).toMatchObject({ status: "done", text: "x".repeat(replies) });
+    expect(await request("watch-closed/stalled")).toBe(true);
+    const state = await request("watch-open/fresh") as SessionWatch["state"];
+    expect(state.run).toBeUndefined();
+    expect(state.messages.filter(({ role }) => role === "assistant")).toEqual([
+      expect.objectContaining({ parts: [{ type: "text", text: "x".repeat(replies) }] }),
+    ]);
+    await request("watch-close/fresh");
+    expect(upstream).toHaveLength(1);
+  });
+});
 
 it("resumes a saved approval before a queued follow-up without re-sending the prompt", async () => {
   await withHarness((_request, index) => {

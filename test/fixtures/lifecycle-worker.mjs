@@ -26,6 +26,7 @@ export class Agent extends DurableObject {
     }])),
   });
   lifecycle = Lifecycle.install(this).use(this.harness);
+  watches = new Map();
 
   async onRequest(request) {
     const [, method, id] = new URL(request.url).pathname.split("/");
@@ -43,6 +44,26 @@ export class Agent extends DurableObject {
         reviews: this.ctx.storage.kv.get("fixture:review") ?? 0,
         alarm: await this.ctx.storage.getAlarm(),
       });
+      case "watch-open": {
+        const watch = await this.harness.watch();
+        const events = [];
+        this.watches.set(id, { watch, events });
+        watch.start(async (batch) => {
+          events.push(...batch);
+          if (request.method === "POST") await watch.closed;
+        });
+        return Response.json(watch.state);
+      }
+      case "watch-events": return Response.json(this.watches.get(id).events);
+      case "watch-closed":
+        await this.watches.get(id).watch.closed;
+        return Response.json(true);
+      case "watch-close": {
+        const { watch, events } = this.watches.get(id);
+        await watch.stop();
+        this.watches.delete(id);
+        return Response.json(events);
+      }
       case "transcript": {
         const watch = await this.harness.watch();
         await watch.stop();
