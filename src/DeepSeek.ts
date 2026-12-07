@@ -7,8 +7,9 @@ import LlmRuntime, {
   createAssistantMessage,
   createUserMessage,
   freezeMessage,
+  requiredImageOffload,
 } from "@deepseek-ai/dsh-llm";
-import type { LlmFailure, StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
+import type { LlmFailure, RequestMessage, StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
 import {
   DeepSeekAdapter,
   DeepSeekFileStore,
@@ -21,18 +22,19 @@ import SessionProjection from "@deepseek-ai/dsh-session-projection";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
+import { DurableImages } from "./Images.ts";
 import { decodeJsonObject } from "./Json.ts";
 import { latestSegment, omitUnpublishedTurns, operationEvents, operationStart, segmentEvents } from "./History.ts";
 import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts";
 import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
 import type { ParkedTools } from "./ParkedTools.ts";
 import { durableSessionLog } from "./SessionLog.ts";
-import { fetch as workerdFetch, withDeepSeekDispatch } from "./WorkerdTransport.ts";
+import { withDeepSeekDispatch } from "./WorkerdTransport.ts";
 import type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
+export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekImageInput, DeepSeekImagesBinding, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 const key = (operationId: string) => `dsh-operation:${operationId}`;
 const parkedPrefix = "dsh-parked:";
@@ -189,6 +191,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     throw new RangeError("DeepSeek model token settings must be positive safe integers.");
   }
   const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
+  const preparationCancellation = (operationId: string) =>
+    `dsh-cancelled-preparation:${JSON.stringify([options.sessionId, operationId])}`;
+  const wasPreparationCancelled = (operationId: string) =>
+    storage.kv.get<boolean>(preparationCancellation(operationId)) === true;
   const readOperation = (operationId: string) =>
     storage.kv.get<DeepSeekOperation>(key(operationId));
   const wasCancelled = (operation: DeepSeekOperation | undefined) =>
@@ -207,12 +213,19 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   await host.plugin(NativeToolExecutor);
   await host.plugin(AgentRegistry);
   await host.plugin(durableSessionLog(storage));
+  const images = options.imagesBinding === undefined
+    ? undefined
+    : new DurableImages(host, storage, options.sessionId, options.imagesBinding);
   const connection = resolveAdapterOptions({
     baseURL: baseUrl,
     defaultContextWindow: contextWindow,
     ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     maxTokens,
-    models: [{ id: model, inputModalities: ["text"], contextWindow }],
+    ...(options.maxRetainedImages === undefined ? {} : {
+      maxImagesPerRequest: options.maxRetainedImages,
+      imageOffloadCountQuantum: 1,
+    }),
+    models: [{ id: model, inputModalities: images === undefined ? ["text"] : ["text", "image"], contextWindow }],
   });
   const saved = storage.kv.get<string>("dsh-anonymous");
   const anonymousId = isDeepSeekAnonymousId(saved) ? saved : crypto.randomUUID();
@@ -268,16 +281,43 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     }
     return current.recordStream(chunks);
   };
+  const boundedImageRequest = <Call extends { readonly messages: ReadonlyArray<RequestMessage> }>(call: Call): Call => {
+    if (images === undefined) return call;
+    let remove = requiredImageOffload(call.messages, {
+      representation: "base64",
+      maxBytes: connection.maxInlineRequestImageBytes,
+      maxImages: connection.maxImagesPerRequest,
+      byteQuantum: connection.inlineImageOffloadByteQuantum,
+      countQuantum: connection.imageOffloadCountQuantum,
+    }, (block) => block.attachment.bytes);
+    if (remove === 0) return call;
+    // Bound the wire projection before loading JPEGs. Persist the original image references.
+    const messages = call.messages.map((message) => ({
+      ...message,
+      content: message.content.map((block) => {
+        if (remove === 0 || block.type !== "image" || block.offloaded === true) return block;
+        remove--;
+        return { ...block, offloaded: true };
+      }),
+    }));
+    return { ...call, messages };
+  };
   class MeteredAdapter extends DeepSeekAdapter {
     override async prepareCall(...args: Parameters<DeepSeekAdapter["prepareCall"]>) {
       const call = await super.prepareCall(...args);
       return {
         ...call,
-        stream: (options: Parameters<typeof call.stream>[0]) => recordStream(call.stream(options)),
+        stream: (options: Parameters<typeof call.stream>[0]) => recordStream(call.stream(boundedImageRequest(options))),
       };
     }
     override stream(options: Parameters<DeepSeekAdapter["stream"]>[0]) {
-      return recordStream(super.stream(options));
+      return recordStream(super.stream(boundedImageRequest(options)));
+    }
+  }
+  class InlineFiles extends DeepSeekFileStore {
+    override async ensureUploaded(): Promise<never> {
+      // Refuse even a pre-existing Files cache entry before any network dispatch.
+      throw new Error("DeepSeek provider file uploads are disabled.");
     }
   }
   const adapter = new MeteredAdapter({
@@ -289,7 +329,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         ? connection
         : { ...connection, defaults: { ...connection.defaults, reasoningEffort } };
     },
-    resolveFiles: () => new DeepSeekFileStore({ fetch: workerdFetch }),
+    resolveFiles: () => new InlineFiles({
+      fetch: async () => {
+        // The adapter falls back to inline encoding before the first Messages request.
+        throw new Error("DeepSeek image uploads are disabled in the Durable Object runtime.");
+      },
+    }),
+    ...(images === undefined ? {} : { resolveAttachments: () => images }),
     resolveAuth: async () => ({
       headers:
         provider === "openrouter"
@@ -419,7 +465,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     });
     return owner;
   };
-  let submitting: { readonly operationId: string; readonly completion: Promise<void> } | undefined;
+  interface Submission {
+    readonly operationId: string;
+    readonly completion: Promise<void>;
+    imageAdmission?: AbortController;
+  }
+  let submitting: Submission | undefined;
   let maintenance: Promise<void> | undefined;
   let cancellationPending = true;
   let finishing: Promise<void> | undefined;
@@ -555,11 +606,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     request: Request,
     segment: DeepSeekSegment,
     message: UserMessage,
+    beforeDispatch?: () => boolean,
   ) => {
     const active = () => current?.request === request;
     const openRequestObserver = options.modelRequests?.(request, active);
     // The legacy transformer uses the public wire shape. Upstream brands do not exist at runtime.
     const legacy = options.recordRequests?.(request, active) as RecordNativeStream | undefined;
+    if (beforeDispatch !== undefined && !beforeDispatch()) return;
     current = {
       request,
       handle,
@@ -674,6 +727,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     const parked = cancelParked(operationId);
     const live = current;
     const stopping = live?.request.operationId === operationId;
+    const admission = submitting?.operationId === operationId ? submitting.imageAdmission : undefined;
+    if (admission !== undefined && !stopping && !admission.signal.aborted) {
+      storage.kv.put(preparationCancellation(operationId), true);
+      admission.abort();
+      return true;
+    }
     if (stopping) {
       live.handle.agent.cancel({ kind: "user" });
       await finish(live.handle);
@@ -687,13 +746,11 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     return stopping || parked;
   };
   return {
-    submit: async (request: Request, signal: AbortSignal) => {
-      signal.throwIfAborted();
-      if (maintenance !== undefined) await maintenance;
-      signal.throwIfAborted();
+    submit: async (request: Request, callerSignal: AbortSignal) => {
+      callerSignal.throwIfAborted();
       const operation = readOperation(request.operationId);
       const parked = readParked(request.operationId);
-      if (options.apiKey === null || wasCancelled(operation) ||
+      if (options.apiKey === null || wasCancelled(operation) || wasPreparationCancelled(request.operationId) ||
           (operation !== undefined && parked === undefined)) {
         return;
       }
@@ -703,7 +760,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         throw new Error("The DeepSeek agent is not available for submission.");
       }
 
+      const inputImages = request.images ?? [];
+      const admission = operation === undefined && inputImages.length > 0 ? new AbortController() : undefined;
+      const signal = admission === undefined ? callerSignal : AbortSignal.any([callerSignal, admission.signal]);
       const completion = Promise.resolve().then(async () => {
+        if (maintenance !== undefined) await maintenance;
+        signal.throwIfAborted();
         // Schedule recovery before publishing the start cursor or entering model code.
         if (options.recoveryAlarm !== false) {
           await options.storage.setAlarm(Date.now() + 5000);
@@ -714,6 +776,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         if (operation === undefined && options.whenParked === "reject") {
           await checkParked(request);
         }
+        signal.throwIfAborted();
         const tools = await options.tools.list(request, signal);
         signal.throwIfAborted();
         if (wasCancelled(readOperation(request.operationId))) return;
@@ -724,6 +787,16 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
           }
           return;
         }
+        const text = { type: "text" as const, text: request.text };
+        let content: UserMessage["content"] = [text];
+        if (inputImages.length > 0) {
+          if (images === undefined) {
+            throw new TypeError("Configure an Images binding and a vision model to send images to DeepSeek.");
+          }
+          const admitted = await images.admit(inputImages, signal);
+          content = [...(request.text === "" ? [] : [text]), ...admitted];
+        }
+        const message = createUserMessage({ content, source: { kind: "user" } });
         const unpublished = request.unpublishedOperationIds.flatMap((operationId) => {
           const old = readOperation(operationId);
           return old === undefined ? [] : [old];
@@ -737,15 +810,21 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         await seedPublishedHistory(handle, signal);
         if (cancellationPending) await repairCancelled(handle, signal);
         signal.throwIfAborted();
-        const message = createUserMessage({
-          content: [{ type: "text", text: request.text }],
-          source: { kind: "user" },
-        });
         const segment = { start: handle.agent.session.seq, messageId: message.id };
         storage.kv.put(key(request.operationId), segment satisfies DeepSeekOperation);
-        await wake(handle, request, segment, message);
+        await wake(handle, request, segment, message, () => {
+          delete submission.imageAdmission;
+          return !signal.aborted;
+        });
+      }).catch((error: unknown) => {
+        if (!admission?.signal.aborted) throw error;
       });
-      submitting = { operationId: request.operationId, completion };
+      const submission: Submission = {
+        operationId: request.operationId,
+        completion,
+        ...(admission === undefined ? {} : { imageAdmission: admission }),
+      };
+      submitting = submission;
       try {
         await completion;
       } finally {
@@ -759,7 +838,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       if (options.apiKey === null) {
         return { kind: "missing-credentials" };
       }
-      if (wasCancelled(readOperation(request.operationId))) {
+      if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) {
         await repairWhenIdle(signal);
         return { kind: "interrupted", cause: "cancelled" };
       }
@@ -769,7 +848,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       }
       const operation = readOperation(request.operationId);
       if (operation === undefined) {
-        return null;
+        return wasPreparationCancelled(request.operationId)
+          ? { kind: "interrupted", cause: "cancelled" }
+          : null;
       }
       if (current?.request.operationId === request.operationId) {
         await finish(current.handle);
@@ -777,7 +858,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         // Opening a fresh owner repairs an incomplete turn in the saved log.
         await getAgent();
       }
-      if (wasCancelled(readOperation(request.operationId))) {
+      if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) {
         await repairWhenIdle(signal);
         return { kind: "interrupted", cause: "cancelled" };
       }

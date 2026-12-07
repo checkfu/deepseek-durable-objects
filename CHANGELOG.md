@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Send images to a vision model through the engine with a Cloudflare Images binding. Image references survive restart, and older images are pruned from model input as the request budget fills.
 - Set reasoning effort on an individual engine turn without changing the default for later turns.
 - DeepSeekHarness watches stream reply text. A watcher that reconnects during a running turn sees its current text.
 

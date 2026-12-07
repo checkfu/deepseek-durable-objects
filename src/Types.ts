@@ -3,6 +3,34 @@ import type { JsonObject } from "./Json.ts";
 import type { DeepSeekStorage } from "./Storage.ts";
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts";
 
+export const deepSeekImageMediaTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+
+export interface DeepSeekImageInput {
+  readonly media_type: typeof deepSeekImageMediaTypes[number];
+  readonly data: string;
+}
+
+/** The byte-only Cloudflare Images binding used to prepare JPEG input for DeepSeek. */
+export interface DeepSeekImagesBinding {
+  info(stream: ReadableStream<Uint8Array>): Promise<{
+    readonly format: string;
+    readonly width?: number;
+    readonly height?: number;
+  }>;
+  input(stream: ReadableStream<Uint8Array>): {
+    transform(options: {
+      readonly width: number;
+      readonly height: number;
+      readonly fit: "scale-down";
+      readonly background: string;
+    }): {
+      output(options: { readonly format: "image/jpeg"; readonly anim: false }): Promise<{
+        response(): Response;
+      }>;
+    };
+  };
+}
+
 export type DeepSeekReasoningEffort = "low" | "high" | "max";
 
 export interface DeepSeekTurn {
@@ -13,6 +41,7 @@ export interface DeepSeekTurn {
   readonly systemContext?: string;
   readonly reasoningEffort?: DeepSeekReasoningEffort;
   readonly text: string;
+  readonly images?: ReadonlyArray<DeepSeekImageInput>;
   readonly unpublishedOperationIds: ReadonlyArray<string>;
 }
 
@@ -88,6 +117,10 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
   readonly system?: string | null;
   readonly maxTokens?: number;
   readonly contextWindow?: number;
+  /** Enable byte-based image input for a vision model. */
+  readonly imagesBinding?: DeepSeekImagesBinding;
+  /** Maximum number of retained images sent in one model request. */
+  readonly maxRetainedImages?: number;
   /** Include provider reasoning in a finished result. Defaults to false. */
   readonly includeReasoning?: boolean;
   readonly whenParked?: "bypass" | "reject";

@@ -5,6 +5,10 @@ Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects` or its `/e
 Use `baseUrl: null` for DeepSeek or OpenRouter. A custom provider needs an explicit endpoint. Set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime to override its first turn's settings.
 Set `reasoningEffort` on the turn to override the runtime default. Pass the same turn when resuming after approval.
 
+For a vision model such as `deepseek-flash`, pass a Cloudflare Images binding as `imagesBinding` and send turn `images` with `media_type` and base64 `data`. Each turn accepts up to eight PNG, JPEG, GIF, or WebP images, totaling at most 1,125,000 decoded bytes. The binding converts images to inline JPEG and uses the first frame of animations. Cloudflare can charge for those transformations.
+
+The engine stores bytes under session-scoped `dsh-image:` keys and cancelled image admissions under `dsh-cancelled-preparation:` keys. When retained images exceed the provider request budget or `maxRetainedImages`, the request retains the text and replaces the oldest images with placeholders. The engine prepares and sends images inline through Messages.
+
 Call `submit` and `settle` with the same operation ID. Drive recovery through the object's alarm, or set `recoveryAlarm: false` if the host owns recovery. Use `modelRequests` for accounting and `fetchUpstream` for custom transport. Set `whenParked: "reject"` to refuse new prompts while an approval waits.
 
 Read `totalUsage` for the whole operation and `usage` for the latest segment. An interrupted turn reports its cause and any saved partial text. Preview text is provisional until the turn settles.

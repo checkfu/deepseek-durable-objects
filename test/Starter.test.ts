@@ -248,3 +248,123 @@ it("runs a packed approval Worker in plain Wrangler and keeps approval after res
     await rm(consumer, { recursive: true, force: true });
   }
 }, 60_000);
+
+it("runs the packed vision engine in plain Wrangler with no Files request or retry", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const consumer = await mkdtemp(join(tmpdir(), "deepseek-vision-starter-"));
+  let worker: Miniflare | undefined;
+  try {
+    await install(root, consumer);
+    await cp(join(root, "test/fixtures/worker.mjs"), join(consumer, "worker.mjs"));
+    const compatibilityDate = "2026-11-17";
+    const compatibilityFlags = ["nodejs_compat"];
+    await writeFile(join(consumer, "wrangler.jsonc"), JSON.stringify({
+      name: "deepseek-vision-test",
+      main: "worker.mjs",
+      compatibility_date: compatibilityDate,
+      compatibility_flags: compatibilityFlags,
+      durable_objects: { bindings: [{ name: "SESSION", class_name: "Session" }] },
+      migrations: [{ tag: "v1", new_sqlite_classes: ["Session"] }],
+      images: { binding: "IMAGES" },
+    }));
+    const script = await build(consumer);
+    const writes: Array<{ url: string; body: string; beta: string }> = [];
+    const image = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOQDD1BEmIY1TCqYfhqAAAf1jYQ+DKwBwAAAABJRU5ErkJggg==";
+    const open = (format: string, options: {
+      withBinding?: boolean; hold?: "image" | "tools"; limit?: number; duplicates?: number; succeed?: boolean; storage?: string;
+    } = {}) => new Miniflare(convertV4MiniflareOptions({
+      modulesRoot: consumer,
+      modules: [{ type: "ESModule", path: script }],
+      compatibilityDate,
+      compatibilityFlags,
+      durableObjects: { SESSION: { className: "Session", useSQLite: true } },
+      ...(options.withBinding !== false ? { images: { binding: "IMAGES" } } : {}),
+      ...(options.storage === undefined ? {} : { resourcePersistencePath: join(consumer, options.storage) }),
+      bindings: {
+        PROVIDER_ROUTE: { provider: "deepseek", baseUrl: null },
+        INPUT_IMAGES: Array.from({ length: options.duplicates ?? 1 }, () => ({ media_type: format, data: image })),
+        ...(options.hold === "image" ? { HOLD_IMAGE: true } : {}),
+        ...(options.hold === "tools" ? { HOLD_TOOL_LIST: true } : {}),
+        ...(options.limit === undefined ? {} : { MAX_HISTORY_IMAGES: options.limit }),
+      },
+      outboundService: async (request) => {
+        writes.push({ url: request.url, body: await request.text(), beta: request.headers.get("anthropic-beta") ?? "" });
+        if (options.succeed === true) return scriptedMessage(writes.length, { text: "Image accepted." });
+        return Response.json({
+          type: "error",
+          error: { type: "invalid_request_error", message: "The referenced file_id is invalid or expired." },
+        }, { status: 400 });
+      },
+    }));
+    const send = (path = "/") => worker!.dispatchFetch(`http://example.test${path}`, { method: "POST" });
+    worker = open("image/png", { withBinding: false });
+    expect((await send()).status).toBe(500);
+    expect(writes).toHaveLength(0);
+    await worker.dispose();
+    worker = open("image/gif");
+    expect((await send()).status).toBe(500);
+    expect(writes).toHaveLength(0);
+    await worker.dispose();
+    worker = open("image/png", { duplicates: 9 });
+    expect(await (await send()).text()).toContain("exceeds the DeepSeek input limit");
+    expect(writes).toHaveLength(0);
+    await worker.dispose();
+    for (const hold of ["tools", "image"] as const) {
+      const storage = `cancelled-${hold}`;
+      worker = open("image/png", { hold, storage });
+      const held = send();
+      await expect.poll(async () => (await (await send("/image-started")).json()), { timeout: 5000 }).toBe(true);
+      expect(await (await send("/cancel")).json()).toBe(true);
+      await send("/release-image");
+      expect(await (await held).json()).toEqual({ kind: "interrupted", cause: "cancelled" });
+      expect(await (await send()).json()).toEqual({ kind: "interrupted", cause: "cancelled" });
+      expect(writes).toHaveLength(0);
+      await worker.dispose();
+      worker = open("image/png", { storage });
+      expect(await (await send()).json()).toEqual({ kind: "interrupted", cause: "cancelled" });
+      expect(writes).toHaveLength(0);
+      await worker.dispose();
+    }
+    worker = open("image/png");
+    const refused = await send();
+    expect(refused.status, await refused.clone().text()).toBe(200);
+    const settled = await refused.json();
+    expect(settled).toMatchObject({ kind: "failed", error: { status: 400 } });
+    expect(await (await send()).json()).toEqual(settled);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ url: "https://api.deepseek.com/anthropic/v1/messages", beta: "" });
+    expect(JSON.parse(writes[0]!.body).messages).toContainEqual(expect.objectContaining({
+      role: "user",
+      content: expect.arrayContaining([expect.objectContaining({
+        type: "image", source: { type: "base64", media_type: "image/jpeg", data: expect.any(String) },
+      })]),
+    }));
+    await worker.dispose();
+    worker = open("image/png", { limit: 2, succeed: true, storage: "history-proof" });
+    for (const path of ["/", "/followup", "/third"]) {
+      const turn = await send(path);
+      expect(turn.status, await turn.clone().text()).toBe(200);
+      expect(await turn.json()).toMatchObject({ kind: "finished", text: "Image accepted." });
+    }
+    expect(writes).toHaveLength(4);
+    expect(writes.every(({ url, beta }) => url.endsWith("/messages") && !beta.includes("files-api"))).toBe(true);
+    const imagesIn = (payload: string) => JSON.parse(payload).messages.flatMap(
+      ({ content }: { content: [{ type: string }] }) => content.filter(({ type }) => type === "image"),
+    );
+    expect(writes.slice(1).map(({ body }) => imagesIn(body).length)).toEqual([1, 2, 2]);
+    expect(writes.at(-1)?.body).toContain("Ask for confirmation first.");
+    await worker.dispose();
+    worker = open("image/png", { withBinding: false, duplicates: 0, succeed: true, storage: "history-proof" });
+    const committed = await worker.dispatchFetch("http://example.test/third");
+    expect(await committed.json()).toMatchObject({ kind: "finished", text: "Image accepted." });
+    expect(writes).toHaveLength(4);
+    const continued = await send("/fourth");
+    expect(await continued.json()).toMatchObject({ kind: "finished", text: "Image accepted." });
+    expect(writes).toHaveLength(5);
+    expect(imagesIn(writes[4]!.body)).toEqual([]);
+    expect(writes[4]!.body).toContain("Read the most recent image.");
+  } finally {
+    await worker?.dispose();
+    await rm(consumer, { recursive: true, force: true });
+  }
+}, 60_000);
