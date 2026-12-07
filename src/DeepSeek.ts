@@ -30,9 +30,11 @@ import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
 import type { ParkedTools } from "./ParkedTools.ts";
 import { durableSessionLog } from "./SessionLog.ts";
 import { withDeepSeekDispatch } from "./WorkerdTransport.ts";
+import { DeepSeekImageAdmissionError } from "./Types.ts";
 import type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 export type { StreamChunk } from "./StreamChunk.ts";
+export { DeepSeekImageAdmissionError };
 export type { DeepSeekStorage } from "./Storage.ts";
 export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekImageInput, DeepSeekImagesBinding, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
@@ -767,7 +769,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         if (maintenance !== undefined) await maintenance;
         signal.throwIfAborted();
         // Schedule recovery before publishing the start cursor or entering model code.
-        if (options.recoveryAlarm !== false) {
+        if (admission === undefined && options.recoveryAlarm !== false) {
           await options.storage.setAlarm(Date.now() + 5000);
         }
         signal.throwIfAborted();
@@ -791,7 +793,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         let content: UserMessage["content"] = [text];
         if (inputImages.length > 0) {
           if (images === undefined) {
-            throw new TypeError("Configure an Images binding and a vision model to send images to DeepSeek.");
+            throw new DeepSeekImageAdmissionError(
+              "image_preparation_failed",
+              "Configure an Images binding and a vision model to send images to DeepSeek.",
+            );
           }
           const admitted = await images.admit(inputImages, signal);
           content = [...(request.text === "" ? [] : [text]), ...admitted];
@@ -809,6 +814,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
         await seedPublishedHistory(handle, signal);
         if (cancellationPending) await repairCancelled(handle, signal);
+        if (admission !== undefined && options.recoveryAlarm !== false) {
+          await options.storage.setAlarm(Date.now() + 5000);
+        }
         signal.throwIfAborted();
         const segment = { start: handle.agent.session.seq, messageId: message.id };
         storage.kv.put(key(request.operationId), segment satisfies DeepSeekOperation);

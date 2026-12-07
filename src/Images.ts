@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import type { Context } from "@deepseek-ai/cordis";
-import { admitEncodedImages, AttachmentId, AttachmentStore, ImageVariantId } from "@deepseek-ai/dsh-attachment";
+import { admitEncodedImages, AttachmentId, AttachmentStore, ImageVariantId, isImageAdmissionError } from "@deepseek-ai/dsh-attachment";
 import type {
   ImageAttachmentRef,
   ImageRequestTarget,
@@ -9,7 +9,7 @@ import type {
   StoredImageAttachment,
 } from "@deepseek-ai/dsh-attachment";
 import type { DeepSeekStorage } from "./Storage.ts";
-import { deepSeekImageMediaTypes } from "./Types.ts";
+import { DeepSeekImageAdmissionError, deepSeekImageMediaTypes } from "./Types.ts";
 import type { DeepSeekImageInput, DeepSeekImagesBinding } from "./Types.ts";
 
 const inputLimits = {
@@ -24,10 +24,25 @@ const jpeg = "image/jpeg";
 const sha256 = async (data: Uint8Array<ArrayBuffer>) =>
   Buffer.from(await crypto.subtle.digest("SHA-256", data)).toString("hex");
 const stream = (data: Uint8Array) => new Blob([Uint8Array.from(data)]).stream();
+const imageInputMessage = "The image could not be admitted. Check its format and size.";
+const imageServiceMessage = "The image could not be prepared. Try again.";
+
+const invalidImage = (message = imageInputMessage) =>
+  new DeepSeekImageAdmissionError("invalid_image", message);
+
+const imageServiceError = (error: unknown) => {
+  const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+  if (code === 9412 || code === 9413 || code === 9520 ||
+      (error instanceof Error && /\b(?:9412|9413|9520)\b/u.test(error.message))) {
+    return invalidImage();
+  }
+  return new DeepSeekImageAdmissionError("image_preparation_failed", imageServiceMessage);
+};
+
 const dimensions = ({ width, height }: { readonly width?: number; readonly height?: number }) => {
   if (width === undefined || height === undefined || !Number.isSafeInteger(width) ||
       !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
-    throw new TypeError("The image has no valid dimensions.");
+    throw invalidImage();
   }
   return { width, height };
 };
@@ -55,7 +70,7 @@ export class DurableImages extends AttachmentStore {
   async admit(inputs: ReadonlyArray<DeepSeekImageInput>, signal: AbortSignal) {
     if (inputs.length > inputLimits.maxImagesPerMessage ||
         inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) {
-      throw new RangeError("The image batch exceeds the DeepSeek input limit.");
+      throw invalidImage("The image batch exceeds the DeepSeek input limit.");
     }
     signal.throwIfAborted();
     this.admission = signal;
@@ -63,9 +78,10 @@ export class DurableImages extends AttachmentStore {
       const encoded = inputs.map(({ media_type, data }) => ({ mediaType: media_type, data }));
       const refs = await admitEncodedImages(this, encoded);
       return refs.map((attachment) => ({ type: "image" as const, attachment }));
-    } catch {
+    } catch (error) {
       signal.throwIfAborted();
-      throw new TypeError("The image could not be admitted. Check its format and size.");
+      if (isImageAdmissionError(error)) throw invalidImage();
+      throw error;
     } finally {
       this.admission = undefined;
     }
@@ -76,30 +92,35 @@ export class DurableImages extends AttachmentStore {
   }
 
   private async normalize(data: Uint8Array, width: number, height: number) {
-    const output = await this.images.input(stream(data)).transform({
-      width,
-      height,
-      fit: "scale-down",
-      background: "#ffffff",
-    }).output({ format: jpeg, anim: false });
-    const response = output.response();
-    if (!response.ok || response.headers.get("content-type") !== jpeg) {
-      throw new TypeError("The image could not be normalized.");
+    try {
+      const output = await this.images.input(stream(data)).transform({
+        width,
+        height,
+        fit: "scale-down",
+        background: "#ffffff",
+      }).output({ format: jpeg, anim: false });
+      const response = output.response();
+      if (response.ok && response.headers.get("content-type") === jpeg) {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const info = await this.images.info(stream(bytes));
+        if (info.format === jpeg && bytes.length <= inputLimits.maxImageBytes) {
+          return { bytes, ...dimensions(info) };
+        }
+      }
+    } catch (error) {
+      throw imageServiceError(error);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    const info = await this.images.info(stream(bytes));
-    if (info.format !== jpeg || bytes.length > inputLimits.maxImageBytes) {
-      throw new TypeError("The normalized image is not a supported JPEG.");
-    }
-    return { bytes, ...dimensions(info) };
+    throw new DeepSeekImageAdmissionError("image_preparation_failed", imageServiceMessage);
   }
 
   private async prepare(input: SaveImageAttachment, signal?: AbortSignal): Promise<StoredImageAttachment> {
-    const info = await this.images.info(stream(input.data));
+    const info = await this.images.info(stream(input.data)).catch((error: unknown) => {
+      throw imageServiceError(error);
+    });
     const { width, height } = dimensions(info);
     if (info.format !== input.mediaType || width > inputLimits.maxImageDimension ||
         height > inputLimits.maxImageDimension || width * height > inputLimits.maxImagePixels) {
-      throw new TypeError("The image does not match its declared format or pixel limits.");
+      throw invalidImage();
     }
     signal?.throwIfAborted();
     const normalized = await this.normalize(input.data, Math.min(width, 1024), Math.min(height, 1024));

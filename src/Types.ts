@@ -10,6 +10,17 @@ export interface DeepSeekImageInput {
   readonly data: string;
 }
 
+/** An image was refused before a model request was submitted. */
+export class DeepSeekImageAdmissionError extends Error {
+  override readonly name = "DeepSeekImageAdmissionError";
+  readonly code: "invalid_image" | "image_preparation_failed";
+
+  constructor(code: DeepSeekImageAdmissionError["code"], message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 /** The byte-only Cloudflare Images binding used to prepare JPEG input for DeepSeek. */
 export interface DeepSeekImagesBinding {
   info(stream: ReadableStream<Uint8Array>): Promise<{

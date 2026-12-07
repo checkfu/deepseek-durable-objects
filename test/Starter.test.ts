@@ -272,6 +272,7 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
     const image = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOQDD1BEmIY1TCqYfhqAAAf1jYQ+DKwBwAAAABJRU5ErkJggg==";
     const open = (format: string, options: {
       withBinding?: boolean; hold?: "image" | "tools"; limit?: number; duplicates?: number; succeed?: boolean; storage?: string;
+      serviceError?: boolean; recoveryAlarm?: boolean;
     } = {}) => new Miniflare(convertV4MiniflareOptions({
       modulesRoot: consumer,
       modules: [{ type: "ESModule", path: script }],
@@ -285,6 +286,8 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
         INPUT_IMAGES: Array.from({ length: options.duplicates ?? 1 }, () => ({ media_type: format, data: image })),
         ...(options.hold === "image" ? { HOLD_IMAGE: true } : {}),
         ...(options.hold === "tools" ? { HOLD_TOOL_LIST: true } : {}),
+        ...(options.serviceError === true ? { IMAGE_SERVICE_ERROR: true } : {}),
+        ...(options.recoveryAlarm === true ? { ENABLE_RECOVERY_ALARM: true } : {}),
         ...(options.limit === undefined ? {} : { MAX_HISTORY_IMAGES: options.limit }),
       },
       outboundService: async (request) => {
@@ -298,11 +301,24 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
     }));
     const send = (path = "/") => worker!.dispatchFetch(`http://example.test${path}`, { method: "POST" });
     worker = open("image/png", { withBinding: false });
-    expect((await send()).status).toBe(500);
+    expect((await send()).status).toBe(503);
     expect(writes).toHaveLength(0);
     await worker.dispose();
-    worker = open("image/gif");
-    expect((await send()).status).toBe(500);
+    worker = open("image/gif", { recoveryAlarm: true });
+    const mismatch = await send();
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toMatchObject({ code: "invalid_image" });
+    expect(await (await send("/alarm")).json()).toBeNull();
+    expect(writes).toHaveLength(0);
+    await worker.dispose();
+    worker = open("image/png", { serviceError: true, recoveryAlarm: true });
+    const serviceError = await send();
+    expect(serviceError.status).toBe(503);
+    expect(await serviceError.json()).toEqual({
+      code: "image_preparation_failed",
+      message: "The image could not be prepared. Try again.",
+    });
+    expect(await (await send("/alarm")).json()).toBeNull();
     expect(writes).toHaveLength(0);
     await worker.dispose();
     worker = open("image/png", { duplicates: 9 });

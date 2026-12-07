@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects/engine";
+import { DeepSeekImageAdmissionError, openDeepSeekSession } from "@checkfu/deepseek-durable-objects/engine";
 
 const firstTurn = {
   operationId: "turn:1",
@@ -25,8 +25,9 @@ export class Session extends DurableObject {
     const { effort, turnEffort } = this.env.PROVIDER_ROUTE;
     const toolNames = this.env.MULTI_TOOLS ? ["confirm", "review"] : ["confirm"];
     const images = this.env.IMAGES;
-    const binding = images === undefined || this.env.HOLD_IMAGE !== true ? images : {
+    const binding = images === undefined || (this.env.HOLD_IMAGE !== true && this.env.IMAGE_SERVICE_ERROR !== true) ? images : {
       info: async (stream) => {
+        if (this.env.IMAGE_SERVICE_ERROR === true) throw new Error("Private image fixture diagnostic 9424.");
         this.#imageStarted = true;
         await this.#releaseImage.promise;
         return images.info(stream);
@@ -38,7 +39,7 @@ export class Session extends DurableObject {
       sessionId: "workerd-test",
       first: turn,
       apiKey: "fixture",
-      recoveryAlarm: false,
+      recoveryAlarm: this.env.ENABLE_RECOVERY_ALARM === true,
       ...(binding === undefined ? {} : { imagesBinding: binding }),
       ...(this.env.MAX_HISTORY_IMAGES === undefined ? {} : { maxRetainedImages: this.env.MAX_HISTORY_IMAGES }),
       ...(this.env.INCLUDE_REASONING ? { includeReasoning: true } : {}),
@@ -139,7 +140,14 @@ export class Session extends DurableObject {
       if (path === "/answer" || path === "/held-answer") {
         storage.kv.put("confirmed", true);
       }
-      await runtime.submit(input, request.signal);
+      try {
+        await runtime.submit(input, request.signal);
+      } catch (error) {
+        if (!(error instanceof DeepSeekImageAdmissionError)) throw error;
+        return Response.json({ code: error.code, message: error.message }, {
+          status: error.code === "invalid_image" ? 400 : 503,
+        });
+      }
     }
     return Response.json(await runtime.settle(input, request.signal));
   }
