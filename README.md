@@ -9,7 +9,7 @@ npm install @checkfu/deepseek-durable-objects agents@^0.35.0
 ```ts
 import { DurableObject } from "cloudflare:workers";
 import { Lifecycle } from "agents/lifecycle";
-import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects";
+import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects/harness";
 
 interface Env {
   DEEPSEEK_API_KEY: string;
@@ -35,4 +35,4 @@ This release supports one session per object. It uses the experimental Cloudflar
 
 Reset the session before changing its provider or model, or start a different Durable Object.
 
-Engine-only consumers can use [`/engine`](docs/ENGINE.md) on Node 22.18+ or Workers. To develop, run `bun install --frozen-lockfile` and `bun run verify`.
+The [low-level engine](docs/ENGINE.md) is available at the package root and `/engine` on Node 22.18+ or Workers. To develop, run `bun install --frozen-lockfile` and `bun run verify`.

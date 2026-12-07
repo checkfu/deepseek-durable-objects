@@ -1,6 +1,6 @@
 # Low-level engine
 
-Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects/engine`. Use one live runtime per SQLite Durable Object session. Give it your storage, model settings, and tool host.
+Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects` or its `/engine` subpath. Use one live runtime per SQLite Durable Object session. Give it your storage, model settings, and tool host.
 
 Use `baseUrl: null` for DeepSeek or OpenRouter. A custom provider needs an explicit endpoint. Set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime to override its first turn's settings.
 
