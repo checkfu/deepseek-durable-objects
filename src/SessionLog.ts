@@ -28,7 +28,7 @@ const stat = (head: LogHead) => ({
 });
 
 export const durableSessionLog = (
-  storage: DeepSeekStorage,
+  storage: Omit<DeepSeekStorage, "setAlarm">,
 ): new (ctx: Context) => SessionPersistence => {
   const readHead = (id: SessionId) => storage.kv.get<LogHead>(key(id));
   const owners = new Set<SessionId>();

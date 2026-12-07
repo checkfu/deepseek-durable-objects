@@ -18416,41 +18416,92 @@ const usageOf = (parts) => parts.reduce((total, { usage }) => ({
 	cache_read_input_tokens: 0,
 	cache_creation_input_tokens: 0
 });
-const resultOf = (events) => {
-	const ended = events.find(({ type }) => type === "turn/end");
-	if (ended?.type !== "turn/end") return { kind: "interrupted" };
-	const reason = ended.data.reason;
-	if (reason.kind === "aborted" || reason.kind === "interrupted") return { kind: "interrupted" };
+const addUsage = (a, b) => ({
+	input_tokens: a.input_tokens + b.input_tokens,
+	output_tokens: a.output_tokens + b.output_tokens,
+	cache_read_input_tokens: a.cache_read_input_tokens + b.cache_read_input_tokens,
+	cache_creation_input_tokens: a.cache_creation_input_tokens + b.cache_creation_input_tokens
+});
+const refusalUsage = (events) => {
+	return events.findLast((event) => event.type === "assistant/attempt")?.data.stream.flatMap((frame) => frame.type === "chunk" && frame.chunk.type === "usage" ? [frame.chunk.usage] : []).at(-1);
+};
+const failureMessages = /* @__PURE__ */ new Map([
+	["AUTH", "The provider rejected the credentials."],
+	["CONTENT_REFUSED", "The model refused to complete the request."],
+	["CONTEXT_WINDOW_EXCEEDED", "The request exceeded the model's context window."],
+	["INVALID_REQUEST", "The provider rejected the model request."],
+	["MALFORMED_RESPONSE", "The provider returned an invalid response."],
+	["QUOTA", "The provider quota is exhausted."],
+	["RATE_LIMIT", "The provider rate limit was reached."],
+	["SERVER", "The provider could not complete the request."]
+]);
+const publicFailure = ({ code, status }) => {
+	const message = failureMessages.get(code);
+	return {
+		code: message === void 0 ? "MODEL_ERROR" : code,
+		message: message ?? "The model request failed.",
+		...status !== void 0 && Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}
+	};
+};
+const messageText = (part) => part?.message.content.flatMap((block) => block.type === "text" ? [block.text] : []).join("\n") ?? "";
+const resultOf = (events, prior) => {
+	const reason = events.find((event) => event.type === "turn/end")?.data.reason;
+	if (reason === void 0 || reason.kind === "interrupted") return {
+		kind: "interrupted",
+		cause: "restarted"
+	};
 	const parts = assistantParts(events);
+	if (reason.kind === "aborted") {
+		const partialText = messageText(parts.findLast((part) => part.interrupted === true));
+		return {
+			kind: "interrupted",
+			cause: "aborted",
+			...partialText === "" ? {} : { partialText }
+		};
+	}
 	if (reason.kind === "error") {
+		const error = publicFailure(reason.error);
 		if (reason.error.code === "CONTENT_REFUSED") {
-			const usage = events.findLast((event) => event.type === "assistant/attempt")?.data.stream.flatMap((frame) => frame.type === "chunk" && frame.chunk.type === "usage" ? [frame.chunk.usage] : []).at(-1);
-			if (usage !== void 0) return {
-				kind: "refused",
-				text: "The model refused to complete the request.",
-				usage: usageOf([...parts, { usage }])
-			};
+			const frame = refusalUsage(events);
+			if (frame !== void 0) {
+				const usage = usageOf([...parts, { usage: frame }]);
+				return {
+					kind: "refused",
+					text: error.message,
+					usage,
+					totalUsage: addUsage(prior, usage)
+				};
+			}
 		}
+		const usage = usageOf(parts);
 		return {
 			kind: "failed",
-			...parts.some((part) => part.usage !== void 0) ? { usage: usageOf(parts) } : {}
+			error,
+			...parts.some((part) => part.usage !== void 0) ? { usage } : {},
+			totalUsage: addUsage(prior, usage)
 		};
 	}
 	const assistant = parts.at(-1);
-	const text = assistant?.message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n") ?? "";
 	const firstChunk = assistant?.stream[0];
 	const startedAt = firstChunk?.type === "chunk" ? firstChunk.time : firstChunk?.time0;
+	const usage = usageOf(parts);
 	return {
 		kind: "finished",
-		text,
+		text: messageText(assistant),
 		...startedAt === void 0 ? {} : { startedAt },
 		outputLimited: reason.kind === "max-tokens",
-		usage: usageOf(parts)
+		usage,
+		totalUsage: addUsage(prior, usage)
 	};
 };
 const openDeepSeekSession = async (options) => {
 	const { storage } = options;
-	const provider = options.first.provider;
+	const provider = options.provider ?? options.first.provider;
+	const model = options.model ?? options.first.modelId;
+	const system = options.system === void 0 ? options.first.system : options.system;
+	const maxTokens = options.maxTokens ?? 8192;
+	const contextWindow = options.contextWindow ?? 1e6;
+	if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) throw new RangeError("DeepSeek model token settings must be positive safe integers.");
 	const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
 	const readOperation = (operationId) => storage.kv.get(key(operationId));
 	const readParked = (operationId) => {
@@ -18469,13 +18520,13 @@ const openDeepSeekSession = async (options) => {
 	await host.plugin(durableSessionLog(storage));
 	const connection = resolveAdapterOptions({
 		baseURL: baseUrl,
-		defaultContextWindow: 1e6,
+		defaultContextWindow: contextWindow,
 		...options.reasoningEffort === void 0 ? {} : { reasoningEffort: options.reasoningEffort },
-		maxTokens: 8192,
+		maxTokens,
 		models: [{
-			id: options.first.modelId,
+			id: model,
 			inputModalities: ["text"],
-			contextWindow: 1e6
+			contextWindow
 		}]
 	});
 	const saved = storage.kv.get("dsh-anonymous");
@@ -18530,8 +18581,8 @@ const openDeepSeekSession = async (options) => {
 	await host.plugin(AgentLoop, { agents: [] });
 	const agentOptions = {
 		provider,
-		model: options.first.modelId,
-		maxTokens: 8192
+		model,
+		maxTokens
 	};
 	const setup = (context) => {
 		let attempt;
@@ -18561,7 +18612,7 @@ const openDeepSeekSession = async (options) => {
 			interpolate: false,
 			complete: true,
 			text: () => [
-				options.first.system ?? "",
+				system ?? "",
 				current?.request.systemContext ?? "",
 				options.systemInstructions ?? ""
 			].filter(Boolean).join("\n\n")
@@ -18696,7 +18747,7 @@ const openDeepSeekSession = async (options) => {
 					}],
 					source: {
 						provider,
-						model: options.first.modelId
+						model
 					}
 				});
 				session.append("assistant/message", {
@@ -18796,7 +18847,7 @@ const openDeepSeekSession = async (options) => {
 			const operation = readOperation(request.operationId);
 			const parked = readParked(request.operationId);
 			if (options.apiKey === null || operation !== void 0 && parked === void 0) return;
-			await storage.setAlarm(Date.now() + 5e3);
+			if (options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
 			signal.throwIfAborted();
 			const opening = getAgent();
 			const handle = await opening;
@@ -18843,14 +18894,21 @@ const openDeepSeekSession = async (options) => {
 			if (current?.request.operationId === request.operationId) await finish(current.handle);
 			else await getAgent();
 			const segment = latestSegment(operation);
-			const offset = operationStart(segment);
-			const nativeEvents = segmentEvents(await readLog(offset, signal), offset, segment);
+			const offset = operationStart(operation);
+			const events = await readLog(offset, signal);
+			const latest = segmentEvents(events, offset, segment);
+			const all = operationEvents(events, offset, operation);
+			const priorEvents = all.slice(0, all.length - latest.length);
+			const prior = usageOf(assistantParts(priorEvents));
 			const calls = readParked(request.operationId)?.tools.flatMap(({ action }) => action === null ? [] : [action]) ?? [];
-			return calls.length > 0 ? {
+			if (calls.length === 0) return resultOf(latest, prior);
+			const usage = usageOf(assistantParts(latest));
+			return {
 				kind: "paused",
 				calls,
-				usage: usageOf(assistantParts(nativeEvents))
-			} : resultOf(nativeEvents);
+				usage,
+				totalUsage: addUsage(prior, usage)
+			};
 		},
 		abort: async (operationId) => {
 			if (current?.request.operationId === operationId) {

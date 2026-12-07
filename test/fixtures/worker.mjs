@@ -21,6 +21,7 @@ export class Session extends DurableObject {
       sessionId: "workerd-test",
       first: turn,
       apiKey: "fixture",
+      recoveryAlarm: false,
       ...(effort === undefined ? {} : { reasoningEffort: effort }),
       baseUrl: this.env.PROVIDER_ROUTE.baseUrl,
       fetchUpstream: (input, init) => {
@@ -57,6 +58,7 @@ export class Session extends DurableObject {
     });
     const runtime = await this.#runtime;
     const path = new URL(request.url).pathname;
+    if (path === "/alarm") return Response.json(await storage.getAlarm());
     const input = path === "/followup"
       ? { ...turn, operationId: "turn:2", text: "Continue our earlier conversation." }
       : turn;

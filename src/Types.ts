@@ -19,7 +19,7 @@ interface TranscriptTurn {
   readonly assistant: string;
 }
 
-interface DeepSeekTool {
+export interface DeepSeekTool {
   readonly name: string;
   readonly description: string;
   readonly parameters: unknown;
@@ -31,7 +31,7 @@ export interface DeepSeekToolCall {
   readonly arguments: JsonObject;
 }
 
-type DeepSeekToolOutcome<Action> =
+export type DeepSeekToolOutcome<Action> =
   | { readonly kind: "result"; readonly text: string; readonly isError: boolean }
   | { readonly kind: "paused"; readonly action: Action };
 
@@ -40,11 +40,17 @@ interface Preview {
   readonly thinking: () => void;
 }
 
-interface Usage {
+export interface Usage {
   readonly input_tokens: number;
   readonly output_tokens: number;
   readonly cache_read_input_tokens: number;
   readonly cache_creation_input_tokens: number;
+}
+
+export interface DeepSeekFailure {
+  readonly code: string;
+  readonly message: string;
+  readonly status?: number;
 }
 
 export type DeepSeekTurnOutcome<Action> =
@@ -54,11 +60,13 @@ export type DeepSeekTurnOutcome<Action> =
       readonly startedAt?: number;
       readonly outputLimited: boolean;
       readonly usage: Usage;
+      readonly totalUsage: Usage;
     }
-  | { readonly kind: "refused"; readonly text: string; readonly usage: Usage }
-  | { readonly kind: "paused"; readonly calls: ReadonlyArray<Action>; readonly usage: Usage }
-  | { readonly kind: "failed"; readonly usage?: Usage }
-  | { readonly kind: "interrupted" | "missing-credentials" };
+  | { readonly kind: "refused"; readonly text: string; readonly usage: Usage; readonly totalUsage: Usage }
+  | { readonly kind: "paused"; readonly calls: ReadonlyArray<Action>; readonly usage: Usage; readonly totalUsage: Usage }
+  | { readonly kind: "failed"; readonly usage?: Usage; readonly totalUsage: Usage; readonly error: DeepSeekFailure }
+  | { readonly kind: "interrupted"; readonly cause: "aborted" | "restarted"; readonly partialText?: string }
+  | { readonly kind: "missing-credentials" };
 
 export interface DeepSeekRequestObserver {
   /** Wrap each individual HTTP attempt, including provider SDK retries. */
@@ -67,10 +75,14 @@ export interface DeepSeekRequestObserver {
   readonly close: () => Promise<void>;
 }
 
-export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action extends object> {
-  readonly storage: DeepSeekStorage;
+interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action extends object> {
   readonly sessionId: string;
   readonly first: Request;
+  readonly model?: string;
+  readonly provider?: string;
+  readonly system?: string | null;
+  readonly maxTokens?: number;
+  readonly contextWindow?: number;
   readonly publishedSeed?: ReadonlyArray<TranscriptTurn>;
   readonly systemInstructions?: string;
   readonly waitingForTool?: string;
@@ -100,4 +112,17 @@ export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action ext
     request: Request,
     active: () => boolean,
   ) => (source: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>;
+}
+
+export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action extends object>
+  extends DeepSeekSessionConfiguration<Request, Action> {
+  readonly recoveryAlarm?: true;
+  readonly storage: DeepSeekStorage;
+}
+
+/** Disable the engine alarm when the host already owns recovery, such as a Lifecycle capability. */
+export interface DeepSeekAlarmFreeSessionOptions<Request extends DeepSeekTurn, Action extends object>
+  extends DeepSeekSessionConfiguration<Request, Action> {
+  readonly recoveryAlarm: false;
+  readonly storage: Omit<DeepSeekStorage, "setAlarm">;
 }
