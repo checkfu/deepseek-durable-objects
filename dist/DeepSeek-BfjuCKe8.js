@@ -18399,7 +18399,8 @@ var DurableImages = class extends AttachmentStore {
 	storage;
 	session;
 	images;
-	admission;
+	admission = new AsyncLocalStorage();
+	preparing = Promise.resolve();
 	constructor(context, storage, session, images, maxInputImages = inputLimits.maxImagesPerMessage, maxRetainedImages = maxHostImageCount) {
 		super(context);
 		if (!Number.isSafeInteger(maxInputImages) || maxInputImages < 1 || maxInputImages > maxHostImageCount) throw new RangeError(`maxInputImages must be between 1 and ${maxHostImageCount}.`);
@@ -18413,24 +18414,25 @@ var DurableImages = class extends AttachmentStore {
 	}
 	async admit(inputs, signal) {
 		if (inputs.length > this.imageLimits.maxImagesPerMessage || inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) throw invalidImage("The image batch exceeds the DeepSeek input limit.");
-		signal.throwIfAborted();
-		this.admission = signal;
-		try {
-			const encoded = inputs.map(({ media_type, data }) => ({
-				mediaType: media_type,
-				data
-			}));
-			return (await admitEncodedImages(this, encoded)).map((attachment) => ({
-				type: "image",
-				attachment
-			}));
-		} catch (error) {
+		const ready = this.preparing.then(async () => {
 			signal.throwIfAborted();
-			if (isImageAdmissionError(error)) throw invalidImage();
-			throw error;
-		} finally {
-			this.admission = void 0;
-		}
+			try {
+				const encoded = inputs.map(({ media_type, data }) => ({
+					mediaType: media_type,
+					data
+				}));
+				return (await this.admission.run(signal, () => admitEncodedImages(this, encoded))).map((attachment) => ({
+					type: "image",
+					attachment
+				}));
+			} catch (error) {
+				signal.throwIfAborted();
+				if (isImageAdmissionError(error)) throw invalidImage();
+				throw error;
+			}
+		});
+		this.preparing = ready.then(() => {}, () => {});
+		return ready;
 	}
 	key(id) {
 		return `dsh-image:${JSON.stringify([this.session, id])}`;
@@ -18490,7 +18492,7 @@ var DurableImages = class extends AttachmentStore {
 	}
 	async saveImages(inputs) {
 		this.validateImageBatch(inputs);
-		const signal = this.admission;
+		const signal = this.admission.getStore();
 		const entries = [];
 		let preparedBytes = 0;
 		for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
@@ -18642,7 +18644,7 @@ const applyToolResult = (session, events, modelCall, result) => {
 			content: [{
 				type: "text",
 				text: result.text
-			}],
+			}, ...result.imageBlocks ?? []],
 			isError: result.isError
 		}),
 		meta: { checkfu_parked_result: true }
@@ -19118,6 +19120,32 @@ const openDeepSeekSession = async (options) => {
 			].filter(Boolean).join("\n\n")
 		});
 	};
+	const imageToolFailure = (text, notice) => ({
+		kind: "result",
+		text: text === "" ? notice : `${text}\n${notice}`,
+		isError: true
+	});
+	const prepareToolResult = async ({ text, isError, images: input }, signal) => {
+		if (input === void 0 || input.length === 0) return {
+			kind: "result",
+			text,
+			isError
+		};
+		if (images === void 0) return imageToolFailure(text, "This tool result requires a vision model and an Images binding.");
+		try {
+			return {
+				kind: "result",
+				text,
+				isError,
+				imageBlocks: await images.admit(input, signal)
+			};
+		} catch (error) {
+			signal.throwIfAborted();
+			if (!(error instanceof DeepSeekImageAdmissionError)) throw error;
+			return imageToolFailure(text, error.message);
+		}
+	};
+	const completedToolImages = /* @__PURE__ */ new WeakMap();
 	let registrations = [];
 	const registerTools = (context, tools) => {
 		for (const release of registrations) release();
@@ -19132,6 +19160,10 @@ const openDeepSeekSession = async (options) => {
 					type: "text",
 					text: String(value)
 				}]
+			},
+			finalizeContent: (execution, result) => {
+				const imageBlocks = completedToolImages.get(execution);
+				return imageBlocks === void 0 || execution.signal.aborted ? void 0 : [...result.content, ...imageBlocks];
 			},
 			execute: async (input, execution) => {
 				const active = current;
@@ -19159,7 +19191,8 @@ const openDeepSeekSession = async (options) => {
 					execution.concludeTurn();
 					return options.waitingForTool ?? "Waiting for the tool result.";
 				}
-				const { text, isError } = outcome;
+				const { text, isError, imageBlocks } = await prepareToolResult(outcome, execution.signal);
+				if (imageBlocks !== void 0) completedToolImages.set(execution, imageBlocks);
 				if (isError) throw new Error(text || "Workspace tool failed.");
 				return text;
 			}
@@ -19342,26 +19375,39 @@ const openDeepSeekSession = async (options) => {
 			if (tool.outcome !== void 0) return tool.outcome;
 			const modelCall = modelCalls[index];
 			if (modelCall === void 0) throw new Error("A parked DeepSeek tool has no native call event.");
-			const outcome = await options.tools.call(request, tool.call, signal, { sequence: modelCall.seq });
-			storage.transactionSync(() => {
-				const latest = readParked(request.operationId);
-				const retained = latest?.tools[index];
-				if (latest === void 0 || retained?.call.id !== tool.call.id || retained.call.name !== tool.call.name) throw new Error("The parked DeepSeek tool changed while it was running.");
-				const tools = latest.tools.slice();
-				tools[index] = outcome.kind === "paused" ? {
-					...retained,
-					action: outcome.action
-				} : {
-					...retained,
-					action: null,
-					outcome
-				};
-				storage.kv.put(parkedKey(request.operationId), {
-					...latest,
-					tools
+			const save = (outcome) => {
+				storage.transactionSync(() => {
+					const latest = readParked(request.operationId);
+					const retained = latest?.tools[index];
+					if (latest === void 0 || retained?.call.id !== tool.call.id || retained.call.name !== tool.call.name) throw new Error("The parked DeepSeek tool changed while it was running.");
+					const tools = latest.tools.slice();
+					tools[index] = outcome.kind === "paused" ? {
+						...retained,
+						action: outcome.action
+					} : {
+						...retained,
+						action: null,
+						outcome
+					};
+					storage.kv.put(parkedKey(request.operationId), {
+						...latest,
+						tools
+					});
 				});
+				return outcome;
+			};
+			const returned = await options.tools.call(request, tool.call, signal, { sequence: modelCall.seq });
+			if (returned.kind === "paused") return save(returned);
+			const { kind, text, isError, images: input } = returned;
+			if (input === void 0 || input.length === 0) return save({
+				kind,
+				text,
+				isError
 			});
-			return outcome;
+			save(imageToolFailure(text, "The tool's images were interrupted before they could be prepared."));
+			const outcome = await prepareToolResult(returned, signal);
+			signal.throwIfAborted();
+			return save(outcome);
 		}))).map((result) => {
 			if (result.status === "rejected") throw result.reason;
 			return result.value;
@@ -19411,7 +19457,7 @@ const openDeepSeekSession = async (options) => {
 				tools: []
 			});
 		});
-		await wake(handle, request, segment, message);
+		await wake(handle, request, segment, message, () => !signal.aborted && !wasCancelled(readOperation(request.operationId)));
 	};
 	const cancelParked = (operationId) => {
 		const operation = readOperation(operationId);
@@ -19428,9 +19474,9 @@ const openDeepSeekSession = async (options) => {
 		const live = current;
 		const stopping = live?.request.operationId === operationId;
 		const admission = submitting?.operationId === operationId ? submitting.imageAdmission : void 0;
-		if (admission !== void 0 && !stopping && !admission.signal.aborted) {
-			storage.kv.put(preparationCancellation(operationId), true);
-			admission.abort();
+		if (admission !== void 0 && !stopping && !admission.controller.signal.aborted) {
+			if (admission.initial) storage.kv.put(preparationCancellation(operationId), true);
+			admission.controller.abort();
 			return true;
 		}
 		if (stopping) {
@@ -19453,12 +19499,13 @@ const openDeepSeekSession = async (options) => {
 			if (activeOperationId === request.operationId) return;
 			if (activeOperationId !== void 0) throw new Error("The DeepSeek agent is not available for submission.");
 			const inputImages = request.images ?? [];
-			const admission = operation === void 0 && inputImages.length > 0 ? new AbortController() : void 0;
+			const preparingInputImages = operation === void 0 && inputImages.length > 0;
+			const admission = preparingInputImages || parked !== void 0 && images !== void 0 ? new AbortController() : void 0;
 			const signal = admission === void 0 ? callerSignal : AbortSignal.any([callerSignal, admission.signal]);
 			const completion = Promise.resolve().then(async () => {
 				if (maintenance !== void 0) await maintenance;
 				signal.throwIfAborted();
-				if (admission === void 0 && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
+				if (!preparingInputImages && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
 				signal.throwIfAborted();
 				const handle = await getAgent();
 				await repairCancelled(handle, signal);
@@ -19498,7 +19545,7 @@ const openDeepSeekSession = async (options) => {
 				omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
 				await seedPublishedHistory(handle, signal);
 				if (cancellationPending) await repairCancelled(handle, signal);
-				if (admission !== void 0 && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
+				if (preparingInputImages && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
 				signal.throwIfAborted();
 				const segment = {
 					start: handle.agent.session.seq,
@@ -19515,7 +19562,10 @@ const openDeepSeekSession = async (options) => {
 			const submission = {
 				operationId: request.operationId,
 				completion,
-				...admission === void 0 ? {} : { imageAdmission: admission }
+				...admission === void 0 ? {} : { imageAdmission: {
+					controller: admission,
+					initial: preparingInputImages
+				} }
 			};
 			submitting = submission;
 			try {

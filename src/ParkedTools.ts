@@ -1,6 +1,14 @@
 import { createSystemMessage, createToolResultMessage } from "@deepseek-ai/dsh-llm";
+import type { ImageBlock } from "@deepseek-ai/dsh-llm";
 import type { Session, SessionEvent } from "@deepseek-ai/dsh-session";
-import type { DeepSeekToolCall, DeepSeekToolOutcome } from "./Types.ts";
+import type { DeepSeekToolCall } from "./Types.ts";
+
+export interface ParkedToolResult {
+  readonly kind: "result";
+  readonly text: string;
+  readonly isError: boolean;
+  readonly imageBlocks?: ReadonlyArray<ImageBlock>;
+}
 
 export interface ParkedTools<Action> {
   readonly start: number;
@@ -9,7 +17,7 @@ export interface ParkedTools<Action> {
     readonly call: DeepSeekToolCall;
     readonly sequence?: number;
     readonly action: Action | null;
-    readonly outcome?: Extract<DeepSeekToolOutcome<never>, { kind: "result" }>;
+    readonly outcome?: ParkedToolResult;
   }>;
 }
 
@@ -36,7 +44,7 @@ export const applyToolResult = (
   session: Session,
   events: ReadonlyArray<SessionEvent>,
   modelCall: SessionEvent<"tool/call">,
-  result: { readonly text: string; readonly isError: boolean },
+  result: Pick<ParkedToolResult, "text" | "isError" | "imageBlocks">,
 ): void => {
   const slots = events.filter(
     (event) =>
@@ -78,7 +86,7 @@ export const applyToolResult = (
       step,
       message: createToolResultMessage({
         callId,
-        content: [{ type: "text", text: result.text }],
+        content: [{ type: "text", text: result.text }, ...result.imageBlocks ?? []],
         isError: result.isError,
       }),
       meta: { checkfu_parked_result: true },

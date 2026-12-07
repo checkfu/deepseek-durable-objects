@@ -19,6 +19,8 @@ Read `totalUsage` for the whole operation and `usage` for the latest segment. An
 
 Set `includeReasoning: true` to read the provider's reasoning as `reasoningText` on a finished operation. The field includes reasoning from segments before an approval and is absent when the provider returned none.
 
+A tool can return `images` alongside `text` on a vision route. The engine uses the same image binding and bounds, and sends the JPEGs inside that tool's result. If a restart interrupts image preparation after a parked tool returned, the engine sends the saved text and reports that the images were interrupted.
+
 The engine saves a parked tool's outcome after it returns. It may call that tool again if the isolate stops inside its callback. Use `DeepSeekHarness` or a host-owned dispatch journal for tools with side effects.
 
 The [engine Worker example](../examples/worker/) shows the raw alarm and HTTP integration.

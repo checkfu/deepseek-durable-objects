@@ -75,7 +75,13 @@ export interface DeepSeekToolCall {
 }
 
 export type DeepSeekToolOutcome<Action> =
-  | { readonly kind: "result"; readonly text: string; readonly isError: boolean }
+  | {
+      readonly kind: "result";
+      readonly text: string;
+      readonly isError: boolean;
+      /** Inline media for a vision route with an Images binding. */
+      readonly images?: ReadonlyArray<DeepSeekImageInput>;
+    }
   | { readonly kind: "paused"; readonly action: Action };
 
 interface Preview {

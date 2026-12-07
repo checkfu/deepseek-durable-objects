@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Buffer } from "node:buffer";
 import type { Context } from "@deepseek-ai/cordis";
 import { admitEncodedImages, AttachmentId, AttachmentStore, ImageVariantId, isImageAdmissionError } from "@deepseek-ai/dsh-attachment";
@@ -55,7 +56,8 @@ export class DurableImages extends AttachmentStore {
   private readonly storage: Omit<DeepSeekStorage, "setAlarm">;
   private readonly session: string;
   private readonly images: DeepSeekImagesBinding;
-  private admission: AbortSignal | undefined;
+  private readonly admission = new AsyncLocalStorage<AbortSignal>();
+  private preparing = Promise.resolve();
 
   constructor(
     context: Context,
@@ -83,19 +85,22 @@ export class DurableImages extends AttachmentStore {
         inputs.reduce((bytes, part) => bytes + part.data.length, 0) > 4 * Math.ceil(inputLimits.maxMessageImageBytes / 3)) {
       throw invalidImage("The image batch exceeds the DeepSeek input limit.");
     }
-    signal.throwIfAborted();
-    this.admission = signal;
-    try {
-      const encoded = inputs.map(({ media_type, data }) => ({ mediaType: media_type, data }));
-      const refs = await admitEncodedImages(this, encoded);
-      return refs.map((attachment) => ({ type: "image" as const, attachment }));
-    } catch (error) {
+    // Parked tool callbacks can return together. Keep the Images binding and
+    // decoded batches bounded across the whole session.
+    const ready = this.preparing.then(async () => {
       signal.throwIfAborted();
-      if (isImageAdmissionError(error)) throw invalidImage();
-      throw error;
-    } finally {
-      this.admission = undefined;
-    }
+      try {
+        const encoded = inputs.map(({ media_type, data }) => ({ mediaType: media_type, data }));
+        const refs = await this.admission.run(signal, () => admitEncodedImages(this, encoded));
+        return refs.map((attachment) => ({ type: "image" as const, attachment }));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isImageAdmissionError(error)) throw invalidImage();
+        throw error;
+      }
+    });
+    this.preparing = ready.then(() => {}, () => {});
+    return ready;
   }
 
   private key(id: ImageAttachmentRef["attachmentId"]) {
@@ -161,7 +166,7 @@ export class DurableImages extends AttachmentStore {
 
   override async saveImages(inputs: readonly SaveImageAttachment[]) {
     this.validateImageBatch(inputs);
-    const signal = this.admission;
+    const signal = this.admission.getStore();
     const entries: StoredImageAttachment[] = [];
     let preparedBytes = 0;
     for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
