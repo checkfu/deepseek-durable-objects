@@ -114,9 +114,15 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
   ) => (source: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>;
 }
 
+export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action extends object>
+  extends DeepSeekSessionConfiguration<Request, Action> {
+  readonly recoveryAlarm?: true;
+  readonly storage: DeepSeekStorage;
+}
+
 /** Disable the engine alarm when the host already owns recovery, such as a Lifecycle capability. */
-export type DeepSeekSessionOptions<Request extends DeepSeekTurn, Action extends object> =
-  DeepSeekSessionConfiguration<Request, Action> & (
-    | { readonly recoveryAlarm?: true; readonly storage: DeepSeekStorage }
-    | { readonly recoveryAlarm: false; readonly storage: Omit<DeepSeekStorage, "setAlarm"> }
-  );
+export interface DeepSeekAlarmFreeSessionOptions<Request extends DeepSeekTurn, Action extends object>
+  extends DeepSeekSessionConfiguration<Request, Action> {
+  readonly recoveryAlarm: false;
+  readonly storage: Omit<DeepSeekStorage, "setAlarm">;
+}

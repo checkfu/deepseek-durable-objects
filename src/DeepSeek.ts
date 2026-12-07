@@ -28,11 +28,11 @@ import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
 import type { ParkedTools } from "./ParkedTools.ts";
 import { durableSessionLog } from "./SessionLog.ts";
 import { fetch as workerdFetch, withDeepSeekDispatch } from "./WorkerdTransport.ts";
-import type { DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
+import type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
+export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 const key = (operationId: string) => `dsh-operation:${operationId}`;
 const parkedKey = (operationId: string) => `dsh-parked:${operationId}`;
@@ -154,7 +154,7 @@ const resultOf = (events: ReadonlyArray<SessionEvent>, prior: Usage): DeepSeekTu
 };
 
 export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action extends object>(
-  options: DeepSeekSessionOptions<Request, Action>,
+  options: DeepSeekSessionOptions<Request, Action> | DeepSeekAlarmFreeSessionOptions<Request, Action>,
 ) => {
   const { storage } = options;
   const provider = options.provider ?? options.first.provider;
