@@ -14,6 +14,7 @@ export class Session extends DurableObject {
   #holdReview = false;
   #imageStarted = false;
   #releaseImage = Promise.withResolvers();
+  #releaseConfirm = Promise.withResolvers();
 
   async fetch(request) {
     const { storage } = this.ctx;
@@ -74,6 +75,7 @@ export class Session extends DurableObject {
             name,
             description: "Wait for the caller.",
             parameters: { type: "object", properties: {} },
+            ...(this.env.PARALLEL_TOOLS?.includes(name) ? { parallel: true } : {}),
           }));
         },
         call: async (_turn, { name }) => {
@@ -82,6 +84,9 @@ export class Session extends DurableObject {
           }
           const starts = `started:${name}`;
           storage.kv.put(starts, (storage.kv.get(starts) ?? 0) + 1);
+          if (name === "confirm" && this.env.HOLD_CONFIRM === true) {
+            await this.#releaseConfirm.promise;
+          }
           if (name === "review" && this.#holdReview) {
             await new Promise((resolve) => setTimeout(resolve, 12_000));
           }
@@ -101,6 +106,10 @@ export class Session extends DurableObject {
     if (path === "/image-started") return Response.json(this.#imageStarted);
     if (path === "/release-image") {
       this.#releaseImage.resolve();
+      return Response.json(null);
+    }
+    if (path === "/release-confirm") {
+      this.#releaseConfirm.resolve();
       return Response.json(null);
     }
     if (path === "/alarm") return Response.json(await storage.getAlarm());

@@ -1,4 +1,4 @@
-import { a as createParser, c as literal, d as string$1, f as union, i as decodeJsonObject, l as number, n as fetch, o as array, r as withDeepSeekDispatch, s as custom, t as createRequire, u as object$1 } from "./WorkerdTransport-CZNt4LGY.js";
+import { a as isJsonObject, c as custom, d as object$1, f as string$1, i as decodeJsonObject, l as literal, n as fetch, o as createParser, p as union, r as withDeepSeekDispatch, s as array, t as createRequire, u as number } from "./WorkerdTransport-DC3rgYP6.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromise } from "node:util/types";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -19154,6 +19154,7 @@ const openDeepSeekSession = async (options) => {
 			name: tool.name,
 			description: tool.description,
 			parameters: decodeJsonObject(tool.parameters),
+			...tool.parallel === true ? { isConcurrencySafe: isJsonObject } : {},
 			output: {
 				schema: { type: "string" },
 				render: (_, value) => [{

@@ -499,6 +499,8 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
       tools: {
         list: async () => Object.entries(options.tools ?? {}).map(([name, tool]) => ({
           name, description: tool.description, parameters: tool.inputSchema,
+          ...(tool.parallel === true && (tool.needsApproval === undefined || tool.needsApproval === false)
+            ? { parallel: true as const } : {}),
         })),
         call: (turn, call, signal, { sequence }) => this.#tool(turn, call, sequence, signal),
       },

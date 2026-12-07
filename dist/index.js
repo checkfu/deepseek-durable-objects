@@ -1,4 +1,4 @@
-import { n as openDeepSeekSession, r as DeepSeekImageAdmissionError, t as DeepSeekBusy } from "./DeepSeek-BfjuCKe8.js";
+import { n as openDeepSeekSession, r as DeepSeekImageAdmissionError, t as DeepSeekBusy } from "./DeepSeek-Ghxvkmzg.js";
 import { isDurableObjectMemoryLimitReset } from "agents";
 import { LifecycleCapability } from "agents/lifecycle";
 // node_modules/@cfworker/json-schema/dist/esm/deep-compare-strict.js
@@ -1441,7 +1441,8 @@ var DeepSeekHarness = class extends LifecycleCapability {
 				list: async () => Object.entries(options.tools ?? {}).map(([name, tool]) => ({
 					name,
 					description: tool.description,
-					parameters: tool.inputSchema
+					parameters: tool.inputSchema,
+					...tool.parallel === true && (tool.needsApproval === void 0 || tool.needsApproval === false) ? { parallel: true } : {}
 				})),
 				call: (turn, call, signal, { sequence }) => this.#tool(turn, call, sequence, signal)
 			}

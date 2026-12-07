@@ -23,7 +23,7 @@ import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
 import { DurableImages } from "./Images.ts";
-import { decodeJsonObject } from "./Json.ts";
+import { decodeJsonObject, isJsonObject } from "./Json.ts";
 import { latestSegment, omitUnpublishedTurns, operationEvents, operationStart, segmentEvents } from "./History.ts";
 import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts";
 import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
@@ -434,6 +434,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
           name: tool.name,
           description: tool.description,
           parameters: decodeJsonObject(tool.parameters),
+          ...(tool.parallel === true ? { isConcurrencySafe: isJsonObject } : {}),
           output: {
             schema: { type: "string" },
             render: (_, value) => [{ type: "text", text: String(value) }],

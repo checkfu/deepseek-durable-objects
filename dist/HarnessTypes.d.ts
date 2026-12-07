@@ -6,6 +6,8 @@ export interface DeepSeekHarnessTool {
     readonly inputSchema: JsonObject;
     readonly needsApproval?: boolean | ((input: JsonObject) => boolean | Promise<boolean>);
     readonly replay?: "safe" | "unsafe";
+    /** Allow concurrent calls for tools that don't change shared state. A tool that can require approval stays serial. */
+    readonly parallel?: true;
     readonly execute: (input: JsonObject, context: {
         readonly toolCallId: string;
         readonly signal: AbortSignal;

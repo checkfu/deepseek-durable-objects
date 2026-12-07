@@ -66,6 +66,8 @@ export interface DeepSeekTool {
   readonly name: string;
   readonly description: string;
   readonly parameters: unknown;
+  /** Opt in only for tools that can run alongside siblings and never pause for approval. */
+  readonly parallel?: true;
 }
 
 export interface DeepSeekToolCall {

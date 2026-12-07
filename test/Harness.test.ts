@@ -14,6 +14,7 @@ type Bindings = {
   CRASH_TOOL?: string;
   BUSY?: string;
   MISSING_KEY?: boolean;
+  PARALLEL_TOOL_CASE?: "approval" | "crash";
   REPLAY_SAFE?: boolean;
   PROVIDER?: "openrouter" | "deepseek";
 };
@@ -467,6 +468,7 @@ it("keeps two approvals distinct and does not run the denied tool", async () => 
     const [refund, review] = await request("approvals") as Approval[];
     expect(refund).toMatchObject({ toolName: "refund" });
     expect(review).toMatchObject({ toolName: "review" });
+    expect(await request("stats")).toMatchObject({ refunds: 0, reviews: 0 });
     await request("submit/deny", approval(refund!, false));
     expect(await request("wait/deny")).toMatchObject({
       status: "unanswered", reason: "awaiting_approval", approvals: [review],
@@ -480,5 +482,27 @@ it("keeps two approvals distinct and does not run the denied tool", async () => 
     expect(upstream).toHaveLength(2);
     expect(upstream[1]).toContain("The user denied this call.");
     expect(upstream[1]).toContain("review was executed.");
-  });
+  }, { PARALLEL_TOOL_CASE: "approval" });
 }, 30_000);
+
+it("never reissues a model request or either tool when overlapping calls are interrupted", async () => {
+  await withHarness((_request, index) => index === 1 ? {
+    tools: [{ id: "toolu_refund", name: "refund" }, { id: "toolu_review", name: "review" }],
+  } : { text: "Follow-up after eviction." }, async ({ request, restart, upstream }) => {
+    await request("submit/first", "Start both fixture reads.");
+    await expect.poll(() => request("stats"), { timeout: 8_000 }).toMatchObject({ refunds: 1, reviews: 1 });
+    expect(upstream).toHaveLength(1);
+    await expect(request("crash")).rejects.toThrow();
+    await restart({ PARALLEL_TOOL_CASE: "crash" });
+    expect(await request("wait/first")).toMatchObject({
+      status: "unanswered", reason: "interrupted", cause: "restarted",
+    });
+    expect(await request("stats")).toMatchObject({ refunds: 1, reviews: 1 });
+    expect(upstream).toHaveLength(1);
+    await request("submit/next", "Open a fresh turn.");
+    expect(await request("wait/next")).toMatchObject({ status: "done", text: "Follow-up after eviction." });
+    expect(upstream).toHaveLength(2);
+    expect(upstream[1]).not.toContain("Start both fixture reads.");
+    expect(await request("stats")).toMatchObject({ refunds: 1, reviews: 1 });
+  }, { PARALLEL_TOOL_CASE: "crash" });
+}, 70_000);
