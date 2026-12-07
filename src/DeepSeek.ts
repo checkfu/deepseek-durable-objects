@@ -32,7 +32,7 @@ import type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestO
 
 export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
+export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 const key = (operationId: string) => `dsh-operation:${operationId}`;
 const parkedPrefix = "dsh-parked:";
@@ -281,7 +281,14 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     }
   }
   const adapter = new MeteredAdapter({
-    options: () => connection,
+    options: () => {
+      const reasoningEffort = current?.request.reasoningEffort;
+      // Resolve each turn's override as an adapter default. The native session
+      // can then restore its ordinary default without carrying the override forward.
+      return reasoningEffort === undefined
+        ? connection
+        : { ...connection, defaults: { ...connection.defaults, reasoningEffort } };
+    },
     resolveFiles: () => new DeepSeekFileStore({ fetch: workerdFetch }),
     resolveAuth: async () => ({
       headers:

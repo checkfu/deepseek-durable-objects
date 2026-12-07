@@ -3,12 +3,15 @@ import type { JsonObject } from "./Json.ts";
 import type { DeepSeekStorage } from "./Storage.ts";
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts";
 
+export type DeepSeekReasoningEffort = "low" | "high" | "max";
+
 export interface DeepSeekTurn {
   readonly operationId: string;
   readonly provider: string;
   readonly modelId: string;
   readonly system: string | null;
   readonly systemContext?: string;
+  readonly reasoningEffort?: DeepSeekReasoningEffort;
   readonly text: string;
   readonly unpublishedOperationIds: ReadonlyArray<string>;
 }
@@ -103,7 +106,7 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
   readonly startPreview?: (operationId: string, timestamp: number) => Preview | undefined;
   readonly apiKey: string | null;
   /** Reasoning effort for this runtime. Omit it to use the provider default. */
-  readonly reasoningEffort?: "low" | "high" | "max";
+  readonly reasoningEffort?: DeepSeekReasoningEffort;
   /** The built-in provider endpoint when null. Custom providers require an explicit base URL. */
   readonly baseUrl: string | null;
   /** Optional upstream transport. The runtime owns request scoping and redirect handling. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Set reasoning effort on an individual engine turn without changing the default for later turns.
+
 ## 0.0.5
 
 - Use the Cloudflare Agents `DeepSeekHarness` capability from `/harness`. Install `agents` to use it.
