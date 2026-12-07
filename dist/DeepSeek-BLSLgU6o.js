@@ -18171,8 +18171,8 @@ const omitUnpublishedTurns = (session, events, offset, operations) => {
 	replace();
 };
 // src/ParkedTools.ts
-const parkedModelCalls = (events, parked) => parked.tools.map(({ call }) => {
-	const modelCall = events.findLast((event) => event.seq >= parked.start && event.type === "tool/call" && event.data.callId === call.id && event.data.name === call.name);
+const parkedModelCalls = (events, parked) => parked.tools.map(({ call, sequence }) => {
+	const modelCall = events.findLast((event) => event.seq >= parked.start && event.type === "tool/call" && (sequence === void 0 || event.seq === sequence) && event.data.callId === call.id && event.data.name === call.name);
 	if (modelCall?.type !== "tool/call") throw new Error("A parked DeepSeek tool has no durable model call.");
 	return modelCall;
 });
@@ -18542,6 +18542,9 @@ const openDeepSeekSession = async (options) => {
 	if (!isDeepSeekAnonymousId(anonymousId)) throw new Error("DeepSeek requires a valid anonymous client identifier.");
 	storage.kv.put("dsh-anonymous", anonymousId);
 	let current;
+	host.on("session/event", (session, event) => {
+		if (current?.handle.agent.session === session && event.type === "tool/call") current.toolSequences.set(event.data.callId, event.seq);
+	});
 	const scopedStream = async function* (source, observer) {
 		const iterator = source[Symbol.asyncIterator]();
 		try {
@@ -18650,14 +18653,17 @@ const openDeepSeekSession = async (options) => {
 					name: tool.name,
 					arguments: decodeJsonObject(input)
 				};
+				const sequence = active.toolSequences.get(call.id);
+				if (sequence === void 0) throw new Error("A DeepSeek tool has no native call event.");
 				await log.flush();
-				const outcome = await options.tools.call(request, call, execution.signal);
+				const outcome = await options.tools.call(request, call, execution.signal, { sequence });
 				if (outcome.kind === "paused") {
 					const parked = readParked(request.operationId);
 					storage.kv.put(parkedKey(request.operationId), {
 						start,
 						tools: [...parked?.tools ?? [], {
 							call,
+							sequence,
 							action: outcome.action
 						}]
 					});
@@ -18828,6 +18834,7 @@ const openDeepSeekSession = async (options) => {
 			request,
 			handle,
 			start: segment.start,
+			toolSequences: /* @__PURE__ */ new Map(),
 			recordStream: legacy === void 0 ? (chunks) => scopedStream(chunks, openRequestObserver?.()) : (chunks) => scopedStream(legacy(chunks), void 0)
 		};
 		try {
@@ -18843,17 +18850,19 @@ const openDeepSeekSession = async (options) => {
 		const modelCalls = parkedModelCalls(events, parked);
 		const outcomes = (await Promise.allSettled(parked.tools.map(async (tool, index) => {
 			if (tool.outcome !== void 0) return tool.outcome;
-			const outcome = await options.tools.call(request, tool.call, signal);
+			const modelCall = modelCalls[index];
+			if (modelCall === void 0) throw new Error("A parked DeepSeek tool has no native call event.");
+			const outcome = await options.tools.call(request, tool.call, signal, { sequence: modelCall.seq });
 			storage.transactionSync(() => {
 				const latest = readParked(request.operationId);
 				const retained = latest?.tools[index];
 				if (latest === void 0 || retained?.call.id !== tool.call.id || retained.call.name !== tool.call.name) throw new Error("The parked DeepSeek tool changed while it was running.");
 				const tools = latest.tools.slice();
 				tools[index] = outcome.kind === "paused" ? {
-					call: retained.call,
+					...retained,
 					action: outcome.action
 				} : {
-					call: retained.call,
+					...retained,
 					action: null,
 					outcome
 				};
