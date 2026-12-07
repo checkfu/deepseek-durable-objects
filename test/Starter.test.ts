@@ -272,7 +272,7 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
     const image = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOQDD1BEmIY1TCqYfhqAAAf1jYQ+DKwBwAAAABJRU5ErkJggg==";
     const open = (format: string, options: {
       withBinding?: boolean; hold?: "image" | "tools"; limit?: number; duplicates?: number; succeed?: boolean; storage?: string;
-      serviceError?: boolean; recoveryAlarm?: boolean;
+      serviceError?: boolean; recoveryAlarm?: boolean; maxInputImages?: number;
     } = {}) => new Miniflare(convertV4MiniflareOptions({
       modulesRoot: consumer,
       modules: [{ type: "ESModule", path: script }],
@@ -289,6 +289,7 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
         ...(options.serviceError === true ? { IMAGE_SERVICE_ERROR: true } : {}),
         ...(options.recoveryAlarm === true ? { ENABLE_RECOVERY_ALARM: true } : {}),
         ...(options.limit === undefined ? {} : { MAX_HISTORY_IMAGES: options.limit }),
+        ...(options.maxInputImages === undefined ? {} : { MAX_INPUT_IMAGES: options.maxInputImages }),
       },
       outboundService: async (request) => {
         writes.push({ url: request.url, body: await request.text(), beta: request.headers.get("anthropic-beta") ?? "" });
@@ -379,6 +380,19 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
     expect(writes).toHaveLength(5);
     expect(imagesIn(writes[4]!.body)).toEqual([]);
     expect(writes[4]!.body).toContain("Read the most recent image.");
+    await worker.dispose();
+    worker = open("image/png", { duplicates: 3, maxInputImages: 10, limit: 2 });
+    const capped = await send();
+    expect(capped.status).toBe(400);
+    expect(await capped.json()).toMatchObject({ code: "invalid_image" });
+    expect(writes).toHaveLength(5);
+    await worker.dispose();
+    worker = open("image/png", { duplicates: 10, maxInputImages: 10, succeed: true });
+    const combined = await send();
+    expect(combined.status, await combined.clone().text()).toBe(200);
+    expect(await combined.json()).toMatchObject({ kind: "finished", text: "Image accepted." });
+    expect(writes).toHaveLength(6);
+    expect(imagesIn(writes[5]!.body)).toHaveLength(10);
   } finally {
     await worker?.dispose();
     await rm(consumer, { recursive: true, force: true });

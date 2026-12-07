@@ -9,6 +9,8 @@ For a vision model such as `deepseek-flash`, pass a Cloudflare Images binding as
 
 `submit` throws `DeepSeekImageAdmissionError` before model dispatch. Its `code` is `invalid_image` for rejected input or `image_preparation_failed` when image preparation is unavailable.
 
+Hosts that combine several user messages into one turn can set `maxInputImages` up to 600. A lower `maxRetainedImages` also limits new turns, so the engine can send every admitted image. The byte and pixel limits still apply.
+
 The engine stores bytes under session-scoped `dsh-image:` keys and cancelled image admissions under `dsh-cancelled-preparation:` keys. When retained images exceed the provider request budget or `maxRetainedImages`, the request retains the text and replaces the oldest images with placeholders. The engine prepares and sends images inline through Messages.
 
 Call `submit` and `settle` with the same operation ID. Drive recovery through the object's alarm, or set `recoveryAlarm: false` if the host owns recovery. Use `modelRequests` for accounting and `fetchUpstream` for custom transport. Set `whenParked: "reject"` to refuse new prompts while an approval waits.

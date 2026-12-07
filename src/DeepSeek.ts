@@ -217,16 +217,16 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   await host.plugin(durableSessionLog(storage));
   const images = options.imagesBinding === undefined
     ? undefined
-    : new DurableImages(host, storage, options.sessionId, options.imagesBinding);
+    : new DurableImages(
+      host, storage, options.sessionId, options.imagesBinding, options.maxInputImages, options.maxRetainedImages,
+    );
   const connection = resolveAdapterOptions({
     baseURL: baseUrl,
     defaultContextWindow: contextWindow,
     ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     maxTokens,
-    ...(options.maxRetainedImages === undefined ? {} : {
-      maxImagesPerRequest: options.maxRetainedImages,
-      imageOffloadCountQuantum: 1,
-    }),
+    ...(options.maxRetainedImages === undefined ? {} : { maxImagesPerRequest: options.maxRetainedImages }),
+    ...(images === undefined ? {} : { imageOffloadCountQuantum: 1 }),
     models: [{ id: model, inputModalities: images === undefined ? ["text"] : ["text", "image"], contextWindow }],
   });
   const saved = storage.kv.get<string>("dsh-anonymous");
