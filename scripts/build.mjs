@@ -40,6 +40,7 @@ const writeBundle = async (input, plugins, external) => {
   const bundle = await rolldown({
     input,
     platform: "neutral",
+    transform: { target: "node22.18" },
     resolve: { mainFields: ["module", "main"] },
     plugins,
     external,
