@@ -60,7 +60,7 @@ export const segmentEvents = (
   return events.slice(start);
 };
 
-const operationEvents = (
+export const operationEvents = (
   events: ReadonlyArray<SessionEvent>,
   offset: number,
   operation: DeepSeekOperation,

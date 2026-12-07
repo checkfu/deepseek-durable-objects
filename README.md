@@ -18,6 +18,10 @@ Call `submit`, `settle`, and `abort` from the host's turn lifecycle. Use the sam
 
 A settled `refused` outcome contains a safe display message and the final token usage. Preview text is provisional. Replace it with the settled message when the provider refuses a response.
 
+Use `totalUsage` to include earlier segments after a tool pause. `usage` covers the latest segment. An interrupted turn reports whether it was aborted or recovered after a restart, and includes partial text when the engine saved it.
+
+Set `recoveryAlarm: false` if your host already schedules recovery. To override the initial turn's configuration, set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime.
+
 Deploy with plain Wrangler and `nodejs_compat`. The [Worker starter](examples/worker/README.md) includes a SQLite Durable Object and alarm recovery. The previous `./workerd` plugin remains available for existing builds.
 
 ## Develop

@@ -124,7 +124,10 @@ it("recovers the installed Worker starter by alarm without a second model reques
     expect((await post("blocked", "Too early.")).status).toBe(409);
     await worker.dispose();
     worker = open();
-    await expect.poll(() => read("held"), { timeout: 15_000 }).toEqual({ kind: "interrupted" });
+    await expect.poll(() => read("held"), { timeout: 15_000 }).toEqual({
+      kind: "interrupted",
+      cause: "restarted",
+    });
     expect(requests).toHaveLength(2);
     expect((await post("held", "Hold this request")).status).toBe(200);
 

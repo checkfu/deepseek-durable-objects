@@ -8,7 +8,7 @@ import LlmRuntime, {
   createUserMessage,
   freezeMessage,
 } from "@deepseek-ai/dsh-llm";
-import type { StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
+import type { LlmFailure, StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
 import {
   DeepSeekAdapter,
   DeepSeekFileStore,
@@ -22,17 +22,17 @@ import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import * as NativeToolExecutor from "@deepseek-ai/dsh-tool-executor-native";
 import ToolRuntime from "@deepseek-ai/dsh-tools";
 import { decodeJsonObject } from "./Json.ts";
-import { latestSegment, omitUnpublishedTurns, operationStart, segmentEvents } from "./History.ts";
+import { latestSegment, omitUnpublishedTurns, operationEvents, operationStart, segmentEvents } from "./History.ts";
 import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts";
 import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
 import type { ParkedTools } from "./ParkedTools.ts";
 import { durableSessionLog } from "./SessionLog.ts";
 import { fetch as workerdFetch, withDeepSeekDispatch } from "./WorkerdTransport.ts";
-import type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
+import type { DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 export type { StreamChunk } from "./StreamChunk.ts";
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome } from "./Types.ts";
+export type { DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 const key = (operationId: string) => `dsh-operation:${operationId}`;
 const parkedKey = (operationId: string) => `dsh-parked:${operationId}`;
@@ -73,49 +73,83 @@ const usageOf = (parts: ReadonlyArray<{ readonly usage?: TokenUsage }>) =>
     },
   );
 
-const resultOf = (events: ReadonlyArray<SessionEvent>): DeepSeekTurnOutcome<never> => {
-  const ended = events.find(({ type }) => type === "turn/end");
-  if (ended?.type !== "turn/end") {
-    return { kind: "interrupted" };
-  }
-  const reason = ended.data.reason;
-  if (reason.kind === "aborted" || reason.kind === "interrupted") {
-    return { kind: "interrupted" };
+const addUsage = (a: Usage, b: Usage): Usage => ({
+  input_tokens: a.input_tokens + b.input_tokens,
+  output_tokens: a.output_tokens + b.output_tokens,
+  cache_read_input_tokens: a.cache_read_input_tokens + b.cache_read_input_tokens,
+  cache_creation_input_tokens: a.cache_creation_input_tokens + b.cache_creation_input_tokens,
+});
+
+const refusalUsage = (events: ReadonlyArray<SessionEvent>): TokenUsage | undefined => {
+  const attempt = events.findLast((event) => event.type === "assistant/attempt");
+  return attempt?.data.stream.flatMap((frame) =>
+    frame.type === "chunk" && frame.chunk.type === "usage" ? [frame.chunk.usage] : [],
+  ).at(-1);
+};
+
+const failureMessages: ReadonlyMap<string, string> = new Map([
+  ["AUTH", "The provider rejected the credentials."],
+  ["CONTENT_REFUSED", "The model refused to complete the request."],
+  ["CONTEXT_WINDOW_EXCEEDED", "The request exceeded the model's context window."],
+  ["INVALID_REQUEST", "The provider rejected the model request."],
+  ["MALFORMED_RESPONSE", "The provider returned an invalid response."],
+  ["QUOTA", "The provider quota is exhausted."],
+  ["RATE_LIMIT", "The provider rate limit was reached."],
+  ["SERVER", "The provider could not complete the request."],
+]);
+
+const publicFailure = ({ code, status }: LlmFailure): DeepSeekFailure => {
+  const message = failureMessages.get(code);
+  return {
+    code: message === undefined ? "MODEL_ERROR" : code,
+    message: message ?? "The model request failed.",
+    ...(status !== undefined && Number.isInteger(status) && status >= 400 && status <= 599 ? { status } : {}),
+  };
+};
+
+const messageText = (part: ReturnType<typeof assistantParts>[number] | undefined): string =>
+  part?.message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n") ?? "";
+
+const resultOf = (events: ReadonlyArray<SessionEvent>, prior: Usage): DeepSeekTurnOutcome<never> => {
+  const ended = events.find((event) => event.type === "turn/end");
+  const reason = ended?.data.reason;
+  if (reason === undefined || reason.kind === "interrupted") {
+    return { kind: "interrupted", cause: "restarted" };
   }
   const parts = assistantParts(events);
+  if (reason.kind === "aborted") {
+    const partialText = messageText(parts.findLast((part) => part.interrupted === true));
+    return { kind: "interrupted", cause: "aborted", ...(partialText === "" ? {} : { partialText }) };
+  }
   if (reason.kind === "error") {
+    const error = publicFailure(reason.error);
     if (reason.error.code === "CONTENT_REFUSED") {
-      // The SDK emits final usage at message_stop before reporting a content refusal.
-      const attempt = events.findLast((event) => event.type === "assistant/attempt");
-      const usage = attempt?.data.stream.flatMap((frame) =>
-        frame.type === "chunk" && frame.chunk.type === "usage" ? [frame.chunk.usage] : [],
-      ).at(-1);
-      if (usage !== undefined) {
-        return {
-          kind: "refused",
-          text: "The model refused to complete the request.",
-          usage: usageOf([...parts, { usage }]),
-        };
+      // Final refusal usage is retained in the attempt, not an assistant message.
+      const frame = refusalUsage(events);
+      if (frame !== undefined) {
+        const usage = usageOf([...parts, { usage: frame }]);
+        return { kind: "refused", text: error.message, usage, totalUsage: addUsage(prior, usage) };
       }
     }
+    const usage = usageOf(parts);
     return {
       kind: "failed",
-      ...(parts.some((part) => part.usage !== undefined) ? { usage: usageOf(parts) } : {}),
+      error,
+      ...(parts.some((part) => part.usage !== undefined) ? { usage } : {}),
+      totalUsage: addUsage(prior, usage),
     };
   }
   const assistant = parts.at(-1);
-  const text =
-    assistant?.message.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("\n") ?? "";
   const firstChunk = assistant?.stream[0];
   const startedAt = firstChunk?.type === "chunk" ? firstChunk.time : firstChunk?.time0;
+  const usage = usageOf(parts);
   return {
     kind: "finished",
-    text,
+    text: messageText(assistant),
     ...(startedAt === undefined ? {} : { startedAt }),
     outputLimited: reason.kind === "max-tokens",
-    usage: usageOf(parts),
+    usage,
+    totalUsage: addUsage(prior, usage),
   };
 };
 
@@ -123,7 +157,15 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   options: DeepSeekSessionOptions<Request, Action>,
 ) => {
   const { storage } = options;
-  const provider = options.first.provider;
+  const provider = options.provider ?? options.first.provider;
+  const model = options.model ?? options.first.modelId;
+  const system = options.system === undefined ? options.first.system : options.system;
+  const maxTokens = options.maxTokens ?? 8192;
+  const contextWindow = options.contextWindow ?? 1_000_000;
+  if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 ||
+      !Number.isSafeInteger(contextWindow) || contextWindow <= 0) {
+    throw new RangeError("DeepSeek model token settings must be positive safe integers.");
+  }
   const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
   const readOperation = (operationId: string) =>
     storage.kv.get<DeepSeekOperation>(key(operationId));
@@ -143,10 +185,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   await host.plugin(durableSessionLog(storage));
   const connection = resolveAdapterOptions({
     baseURL: baseUrl,
-    defaultContextWindow: 1_000_000,
+    defaultContextWindow: contextWindow,
     ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
-    maxTokens: 8192,
-    models: [{ id: options.first.modelId, inputModalities: ["text"], contextWindow: 1_000_000 }],
+    maxTokens,
+    models: [{ id: model, inputModalities: ["text"], contextWindow }],
   });
   const saved = storage.kv.get<string>("dsh-anonymous");
   const anonymousId = isDeepSeekAnonymousId(saved) ? saved : crypto.randomUUID();
@@ -224,7 +266,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   host.llm.registerAdapter([provider], adapter);
   await host.plugin(AgentLoop, { agents: [] });
 
-  const agentOptions = { provider, model: options.first.modelId, maxTokens: 8192 };
+  const agentOptions = { provider, model, maxTokens };
   const setup = (context: Context) => {
     let attempt: string | undefined;
     let preview: ReturnType<NonNullable<typeof options.startPreview>>;
@@ -262,7 +304,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       complete: true,
       text: () =>
         [
-          options.first.system ?? "",
+          system ?? "",
           current?.request.systemContext ?? "",
           options.systemInstructions ?? "",
         ]
@@ -402,7 +444,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       if (!existing.has(assistantId)) {
         const message = createAssistantMessage({
           content: [{ type: "text", text: assistant }],
-          source: { provider, model: options.first.modelId },
+          source: { provider, model },
         });
         session.append(
           "assistant/message",
@@ -515,7 +557,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         return;
       }
       // Schedule recovery before publishing the start cursor or entering model code.
-      await storage.setAlarm(Date.now() + 5000);
+      if (options.recoveryAlarm !== false) {
+        await options.storage.setAlarm(Date.now() + 5000);
+      }
       signal.throwIfAborted();
       const opening = getAgent();
       const handle = await opening;
@@ -575,13 +619,17 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         await getAgent();
       }
       const segment = latestSegment(operation);
-      const offset = operationStart(segment);
-      const nativeEvents = segmentEvents(await readLog(offset, signal), offset, segment);
+      const offset = operationStart(operation);
+      const events = await readLog(offset, signal);
+      const latest = segmentEvents(events, offset, segment);
+      const all = operationEvents(events, offset, operation);
+      const priorEvents = all.slice(0, all.length - latest.length);
+      const prior = usageOf(assistantParts(priorEvents));
       const parked = readParked(request.operationId);
       const calls = parked?.tools.flatMap(({ action }) => (action === null ? [] : [action])) ?? [];
-      return calls.length > 0
-        ? { kind: "paused", calls, usage: usageOf(assistantParts(nativeEvents)) }
-        : resultOf(nativeEvents);
+      if (calls.length === 0) return resultOf(latest, prior);
+      const usage = usageOf(assistantParts(latest));
+      return { kind: "paused", calls, usage, totalUsage: addUsage(prior, usage) };
     },
     abort: async (operationId: string) => {
       if (current?.request.operationId === operationId) {

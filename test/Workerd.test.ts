@@ -33,9 +33,23 @@ const refused = {
     cache_creation_input_tokens: 0,
   },
 };
+const normalUsage = {
+  input_tokens: 19,
+  output_tokens: 7,
+  cache_read_input_tokens: 0,
+  cache_creation_input_tokens: 0,
+};
+const emptyUsage = {
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_read_input_tokens: 0,
+  cache_creation_input_tokens: 0,
+};
 
 it.each([
   { name: "parked tool", answer: confirm, route: hostRoute },
+  { name: "refusal after a parked tool", answer: confirm, route: hostRoute, continuation: "refused" },
+  { name: "HTTP 401 after a parked tool", answer: confirm, route: hostRoute, continuation: "failed" },
   ...refusals.map((fixture) => ({ ...fixture, route: hostRoute })),
   {
     name: "parked tool using the DeepSeek default",
@@ -60,7 +74,9 @@ it.each([
   },
 ] as const)(
   "preserves the $name outcome through a SQLite Durable Object restart",
-  async ({ answer, route }) => {
+  async (scenario) => {
+    const { answer, route } = scenario;
+    const continuation = "continuation" in scenario ? scenario.continuation : undefined;
     const compatibilityDate = "2026-11-17";
     const compatibilityFlags = ["nodejs_compat"];
     const output = await mkdtemp(join(tmpdir(), "deepseek-workerd-"));
@@ -106,6 +122,15 @@ it.each([
                 authorization: request.headers.get("authorization"),
               });
               requests.push(await request.text());
+              if (requests.length === 2 && continuation === "failed") {
+                return Response.json({
+                  type: "error",
+                  error: { type: "authentication_error", message: "Untrusted provider response." },
+                }, { status: 401 });
+              }
+              if (requests.length === 2 && continuation === "refused") {
+                return scriptedMessage(2, { text: "Unreviewed provider text.", refusal: "complete" });
+              }
               return scriptedMessage(
                 requests.length,
                 requests.length === 1 ? answer : { text: "Continuation received." },
@@ -118,12 +143,7 @@ it.each([
         ? {
             kind: "paused",
             calls: [{ tool: "confirm" }],
-            usage: {
-              input_tokens: 19,
-              output_tokens: 7,
-              cache_read_input_tokens: 0,
-              cache_creation_input_tokens: 0,
-            },
+            usage: normalUsage,
           }
         : answer.refusal === "complete" ? refused : { kind: "failed" };
       worker = open();
@@ -131,8 +151,11 @@ it.each([
       const initial = await start.json();
       const target = { url: route.url, apiKey: route.apiKey, authorization: route.authorization };
       expect(dispatches).toEqual([target]);
-      expect(initial).toEqual(expected);
+      const initialUsage = "usage" in expected ? expected.usage : emptyUsage;
+      expect(initial).toMatchObject({ ...expected, totalUsage: initialUsage });
       expect(requests).toHaveLength(1);
+      const alarm = await worker.dispatchFetch("http://example.test/alarm");
+      expect(await alarm.json()).toBeNull();
       const firstAccounting = await worker.dispatchFetch("http://example.test/accounting");
       expect(await firstAccounting.json()).toMatchObject({ dispatches: 1 });
 
@@ -144,10 +167,26 @@ it.each([
 
       const followupPath = parked ? "answer" : "followup";
       const resumed = await worker.dispatchFetch(`http://example.test/${followupPath}`, { method: "POST" });
-      expect(await resumed.json()).toMatchObject({
-        kind: "finished",
-        text: "Continuation received.",
-      });
+      const final = await resumed.json();
+      if (continuation === "failed") {
+        expect(final).toEqual({
+          kind: "failed",
+          error: { code: "AUTH", message: "The provider rejected the credentials.", status: 401 },
+          totalUsage: normalUsage,
+        });
+      } else if (continuation === "refused") {
+        expect(final).toEqual({
+          ...refused,
+          totalUsage: { ...refused.usage, input_tokens: 42, output_tokens: 14 },
+        });
+      } else {
+        expect(final).toMatchObject({
+          kind: "finished",
+          text: "Continuation received.",
+          usage: normalUsage,
+          totalUsage: { input_tokens: parked ? 38 : 19, output_tokens: parked ? 14 : 7 },
+        });
+      }
       expect(requests).toHaveLength(2);
       const accounting = await worker.dispatchFetch("http://example.test/accounting");
       expect(await accounting.json()).toEqual({ dispatches: 2, closed: true, outputTokens: 7 });
@@ -159,7 +198,7 @@ it.each([
         });
       }
       if (parked) {
-        expect(requests[1]).toContain("confirmed by the caller");
+        expect(requests.at(-1)).toContain("confirmed by the caller");
       } else {
         expect(requests[1]).toContain("Ask for confirmation first.");
         expect(requests[1]).not.toContain("Unreviewed provider text.");
