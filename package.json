@@ -9,7 +9,9 @@
   },
   "files": [
     "dist",
+    "docs/ENGINE.md",
     "examples/worker",
+    "examples/harness-worker",
     "THIRD_PARTY_LICENSES.md"
   ],
   "type": "module",

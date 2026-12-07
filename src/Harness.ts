@@ -39,6 +39,11 @@ type Parked = Placement & {
 };
 type ToolResult = Extract<DeepSeekToolOutcome<DeepSeekApproval>, { kind: "result" }>;
 type ToolReceipt = { readonly attempts: number; readonly replaySafe: boolean; readonly result?: ToolResult };
+type SessionState = {
+  readonly generation: number;
+  readonly handoff?: string;
+  readonly route?: { readonly provider: string; readonly model: string };
+};
 type Engine = Awaited<ReturnType<typeof openDeepSeekSession<DeepSeekTurn, DeepSeekApproval>>>;
 type Drive = { readonly id: string; readonly generation: number; readonly controller: AbortController; engineId?: string };
 
@@ -117,7 +122,7 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
   get #kv() { return this.#storage.kv; }
   #operation(id: string) { return this.#kv.get<Operation>(operationKey(id)); }
   #parked() { return this.#kv.get<Parked>(parkedKey); }
-  #state() { return this.#kv.get<{ generation: number; handoff?: string }>(sessionKey) ?? { generation: 0 }; }
+  #state(): SessionState { return this.#kv.get<SessionState>(sessionKey) ?? { generation: 0 }; }
   #pending() {
     return (this.#kv.get<string[]>(pendingKey) ?? []).flatMap((id) => {
       const op = this.#operation(id);
@@ -331,14 +336,20 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
       if (remaining.length === 0) return placement;
       return;
     }
-    const { generation, handoff } = this.#state();
+    const { generation, handoff, route } = this.#state();
+    const provider = this.#options.provider ?? "deepseek";
+    const model = this.#options.model;
+    if (route !== undefined && (route.provider !== provider || route.model !== model)) {
+      this.#complete(op.id, { status: "unanswered", reason: "reset_required" });
+      return;
+    }
     const placement: Placement = {
       inputId: op.id,
       turn: {
         operationId: `${generation}:${op.id}`,
         text: input.text,
-        provider: this.#options.provider ?? "deepseek",
-        modelId: this.#options.model,
+        provider,
+        modelId: model,
         system: this.#options.system ?? null,
         unpublishedOperationIds: this.#kv.get<string[]>(unpublishedKey) ?? [],
         ...(handoff === undefined ? {} : { systemContext: handoff }),
@@ -349,7 +360,7 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     };
     this.#storage.transactionSync(() => {
       this.#kv.put(operationKey(op.id), { ...op, status: "placed", placed: placement } satisfies Operation);
-      this.#kv.put(sessionKey, { generation });
+      this.#kv.put(sessionKey, { generation, route: { provider, model } });
       this.#saveMessage(message);
     });
     this.#emit({ type: "message", message });
@@ -456,11 +467,11 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
 
   #open(first: DeepSeekTurn) {
     const options = this.#options;
-    this.#engine ??= openDeepSeekSession<DeepSeekTurn, DeepSeekApproval>({
+    const open = (apiKey: string | null) => openDeepSeekSession<DeepSeekTurn, DeepSeekApproval>({
       storage: this.#storage,
       sessionId: `root-${this.#state().generation}`,
       first,
-      apiKey: options.apiKey?.trim() ? options.apiKey : null,
+      apiKey,
       baseUrl: options.baseUrl ?? null,
       recoveryAlarm: false,
       ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
@@ -472,7 +483,11 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
         })),
         call: (turn, call, signal, { sequence }) => this.#tool(turn, call, sequence, signal),
       },
-    }).catch((error: unknown) => {
+    });
+    // A durable approval may still name the provider from an older deployment.
+    // Open it without credential authority so it can be cancelled. Do not cache it.
+    if (first.provider !== (options.provider ?? "deepseek")) return open(null);
+    this.#engine ??= open(options.apiKey?.trim() ? options.apiKey : null).catch((error: unknown) => {
       this.#engine = undefined;
       throw error;
     });

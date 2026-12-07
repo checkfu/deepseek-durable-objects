@@ -1,39 +1,38 @@
 # DeepSeek Durable Objects
 
-Run a DeepSeek agent loop inside a SQLite-backed Cloudflare Durable Object. The package persists native session history, recovers interrupted turns, and resumes parked tool calls. It supports DeepSeek's API and the OpenRouter Messages route.
-
-## Install
+Run DeepSeek's own agent loop in a SQLite Durable Object, with durable approvals and tools you control.
 
 ```sh
-npm install @checkfu/deepseek-durable-objects
+npm install @checkfu/deepseek-durable-objects agents@^0.35.0
 ```
 
-Install `agents@^0.35.0` alongside the package to use `DeepSeekHarness` with the Cloudflare Agents Lifecycle. Engine-only consumers can use the `/engine` entry point on Node or Workers.
+```ts
+import { DurableObject } from "cloudflare:workers";
+import { Lifecycle } from "agents/lifecycle";
+import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects";
 
-`DeepSeekHarness` journals each tool attempt before execution. A started parked tool runs again only if its original and current configurations both allow safe replay. A hard restart reports an interrupted model request without sending it again. Pass the supplied `AbortSignal` through tool calls. An uncooperative callback can hold the queue until it returns.
+interface Env {
+  DEEPSEEK_API_KEY: string;
+}
 
-## Use with a Worker
+export class Assistant extends DurableObject<Env> {
+  harness = new DeepSeekHarness({
+    apiKey: this.env.DEEPSEEK_API_KEY,
+    model: "deepseek-flash",
+  });
 
-Import `openDeepSeekSession` from `@checkfu/deepseek-durable-objects/engine`. Keep one live runtime per Durable Object session. Pass the object's SQLite storage, a stable session ID, the initial model configuration, and a tool host. Keep the provider and model pinned for that runtime.
+  lifecycle = Lifecycle.install(this).use(this.harness);
+}
+```
 
-Use `baseUrl: null` for the default `deepseek` or `openrouter` endpoint. Set an explicit base URL for a custom provider. Set `reasoningEffort` to `low`, `high`, or `max` to override the provider default.
+Deploy with plain Wrangler. The [approval starter](examples/harness-worker/) includes a refund tool, bearer authentication, and a demo that resumes a waiting approval after redeploy.
 
-Call `submit`, `settle`, and `abort` from the host's turn lifecycle. Use the same operation ID when recovering or resuming a turn. Drive recovery from the Durable Object alarm. The host supplies credentials and decides which tools can run, how to publish replies, and how to record usage. Use `modelRequests` to observe provider requests and record usage. Set `fetchUpstream` if the host owns the inference connection.
+- Started model requests are sent once. Workerd recovered a hard-stopped request in about 29 seconds and reported it as interrupted. [Recovery tests](test/Harness.test.ts)
+- Approvals survive restarts. Started tools run again only when explicitly marked safe for replay at both admission and recovery. Pass the supplied `AbortSignal` to tool callbacks. [Approval and replay tests](test/Harness.test.ts)
+- The package bundles the pinned release candidate of DeepSeek's open-source harness. The adapter sends a stable per-object identifier in `x-deepseek-harness-user-id`.
 
-A settled `refused` outcome contains a safe display message and the final token usage. Preview text is provisional. Replace it with the settled message when the provider refuses a response.
+This release supports one session per object. It uses the experimental Cloudflare Agents harness interface. [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) · [OpenCode](https://developers.cloudflare.com/agents/harnesses/opencode/)
 
-Use `totalUsage` to include earlier segments after a tool pause. `usage` covers the latest segment. An interrupted turn reports whether it was aborted or recovered after a restart, and includes partial text when the engine saved it.
+Reset the session before changing its provider or model, or start a different Durable Object.
 
-Set `recoveryAlarm: false` if your host already schedules recovery. To override the initial turn's configuration, set `model`, `provider`, `system`, `maxTokens`, or `contextWindow` on the runtime.
-
-The engine saves each returned parked-tool result before resuming the model. If a tool is interrupted before it returns, the raw engine may call it again. Hosts should journal dispatch before starting a tool with side effects.
-
-Call `cancel(operationId)` or `abort(operationId)` to stop a running turn or cancel a parked approval. A cancelled parked turn stays in the native log and is hidden from later model requests. Set `whenParked: "reject"` to refuse new turns while a visible approval is waiting.
-
-Deploy with plain Wrangler and `nodejs_compat`. The [Worker starter](examples/worker/README.md) includes a SQLite Durable Object and alarm recovery. The previous `./workerd` plugin remains available for existing builds.
-
-## Develop
-
-Run `bun install --frozen-lockfile` and `bun run verify`. Commit the generated `dist/` when source changes. CI also installs the package in clean consumers and exercises Workerd recovery.
-
-Configure [trusted publishing](https://docs.npmjs.com/trusted-publishers/) for `checkfu/deepseek-durable-objects` and `ci.yml` with `npm publish` allowed. To release, merge the version bump and push the matching `v<version>` tag. CI publishes the verified tarball, checks its registry integrity, and attaches it to the GitHub release.
+Engine-only consumers can use [`/engine`](docs/ENGINE.md) on Node 22.18+ or Workers. To develop, run `bun install --frozen-lockfile` and `bun run verify`.

@@ -9,7 +9,13 @@ import { expect, it } from "vitest";
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
 
 type Answer = Parameters<typeof scriptedMessage>[1];
-type Bindings = { CRASH_TOOL?: string; BUSY?: string; MISSING_KEY?: boolean; REPLAY_SAFE?: boolean };
+type Bindings = {
+  CRASH_TOOL?: string;
+  BUSY?: string;
+  MISSING_KEY?: boolean;
+  REPLAY_SAFE?: boolean;
+  PROVIDER?: "openrouter" | "deepseek";
+};
 type Session = {
   request(path: string, body?: object | string): Promise<unknown>;
   restart(overrides?: Bindings): Promise<void>;
@@ -33,10 +39,16 @@ async function withHarness(
     resourcePersistencePath: join(dir, "storage"),
     bindings: vars,
     outboundService: async (request) => {
-      expect(request.url).toBe("https://provider.invalid/v1/messages");
-      expect(request.headers.get("x-api-key")).toBe("fixture");
       const body = await request.text();
       requests.push(body);
+      expect(request.url).toBe("https://provider.invalid/v1/messages");
+      if (vars.PROVIDER === "openrouter") {
+        expect(request.headers.get("authorization")).toBe("Bearer router-fixture");
+        expect(request.headers.get("x-api-key")).toBeNull();
+      } else {
+        expect(request.headers.get("x-api-key")).toBe("fixture");
+        expect(request.headers.get("authorization")).toBeNull();
+      }
       return scriptedMessage(requests.length, await respond(body, requests.length));
     },
   }));
@@ -265,6 +277,28 @@ it("withdraws a saved approval if its provider credential is gone", async () => 
       expect(upstream[1]).not.toContain("Please refund the first order.");
       expect(upstream[1]).not.toContain("toolu_confirmation");
     });
+}, 30_000);
+
+it("does not send another provider's credential when a saved turn resumes", async () => {
+  await withHarness((_request, index) => index === 1 ? { tool: "refund" } : { text: "Other turn." },
+    async ({ request, restart, upstream }) => {
+      await request("submit/first", "Refund through OpenRouter.");
+      await request("wait/first");
+      const [call] = await request("approvals") as Approval[];
+      await restart({ PROVIDER: "deepseek" });
+      await request("submit/yes", approval(call!));
+      expect(await request("wait/yes")).toMatchObject({ status: "unanswered", reason: "no_credentials" });
+      expect(upstream).toHaveLength(1);
+      expect(await request("stats")).toMatchObject({ refunds: 0 });
+      await request("submit/reset-needed", "Try the new provider in the previous session.");
+      expect(await request("wait/reset-needed")).toMatchObject({ status: "unanswered", reason: "reset_required" });
+      expect(upstream).toHaveLength(1);
+      await request("reset", "Start on the new provider.");
+      await request("submit/next", "An unrelated DeepSeek question.");
+      expect(await request("wait/next")).toMatchObject({ status: "done", text: "Other turn." });
+      expect(upstream).toHaveLength(2);
+      expect(upstream[1]).not.toContain("Refund through OpenRouter.");
+    }, { PROVIDER: "openrouter" });
 }, 30_000);
 
 it("rejects busy input, cancels parked requests, and carries a reset handoff", async () => {

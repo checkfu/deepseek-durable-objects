@@ -1,0 +1,10 @@
+{
+  "name": "deepseek-approval-example",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": {
+    "bindings": [{ "name": "SUPPORT", "class_name": "Support" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Support"] }]
+}
