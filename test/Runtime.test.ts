@@ -330,3 +330,102 @@ it("admits a concurrent resume only once while the saved tool runs", async () =>
   expect(await runtime.settle(firstTurn, signal)).toMatchObject({ kind: "finished", text: "Confirmed once." });
   expect(requests).toBe(2);
 });
+
+it("advertises only the admitted turn's tools while another turn is rejected", async () => {
+  const listing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const requests: Array<string> = [];
+  const runtime = await openDeepSeekSession({
+    storage: memoryStorage(),
+    sessionId: "tool-ownership",
+    first: firstTurn,
+    apiKey: "fixture",
+    baseUrl: "https://provider.invalid",
+    recoveryAlarm: false,
+    fetchUpstream: async (_input, init) => {
+      requests.push(String(init?.body));
+      return scriptedMessage(requests.length, { text: "Only the admitted turn." });
+    },
+    tools: {
+      ...noTools,
+      list: async ({ operationId }) => {
+        if (operationId === firstTurn.operationId) {
+          listing.resolve();
+          await release.promise;
+        }
+        return [{ name: operationId, description: "Fixture.", parameters: { type: "object" } }];
+      },
+    },
+  });
+  const signal = AbortSignal.timeout(10_000);
+  const admitted = runtime.submit(firstTurn, signal);
+  await listing.promise;
+  const competing = { ...firstTurn, operationId: "other" };
+  try {
+    await expect(runtime.submit(competing, signal)).rejects.toThrow("not available");
+  } finally {
+    release.resolve();
+    await admitted;
+  }
+  expect(await runtime.settle(firstTurn, signal)).toMatchObject({ kind: "finished" });
+  expect(await runtime.settle(competing, signal)).toBeNull();
+  expect(requests).toHaveLength(1);
+  expect(JSON.parse(requests[0]!)).toMatchObject({ tools: [{ name: firstTurn.operationId }] });
+});
+
+it.each(["before preparation", "during preparation"] as const)(
+  "keeps a turn resumable if every parked tool returned %s",
+  async (boundary) => {
+    const cutoff = new AbortController();
+    let failSync = false;
+    const storage = {
+      ...memoryStorage(),
+      sync: async () => {
+        if (failSync) throw new Error("Lost the log owner before continuation.");
+      },
+    };
+    let allow = false;
+    let requests = 0;
+    let executions = 0;
+    const open = () => openDeepSeekSession({
+      storage,
+      sessionId: "resumable",
+      first: firstTurn,
+      apiKey: "fixture",
+      baseUrl: "https://provider.invalid",
+      recoveryAlarm: false,
+      fetchUpstream: async () => {
+        requests++;
+        return scriptedMessage(requests, requests === 1 ? { tool: "confirm" } : { text: "Confirmed once." });
+      },
+      tools: {
+        list: async () => [{ name: "confirm", description: "Confirm.", parameters: { type: "object" } }],
+        call: async () => {
+          if (!allow) return { kind: "paused", action: { name: "confirm" } };
+          executions++;
+          if (boundary === "before preparation") cutoff.abort();
+          else failSync = true;
+          return { kind: "result", text: "Confirmed.", isError: false };
+        },
+      },
+    });
+    const signal = AbortSignal.timeout(10_000);
+    const runtime = await open();
+    await runtime.submit(firstTurn, signal);
+    expect(await runtime.settle(firstTurn, signal)).toMatchObject({
+      kind: "paused", calls: [{ name: "confirm" }],
+    });
+    allow = true;
+    await expect(runtime.submit(firstTurn, cutoff.signal)).rejects.toThrow();
+    failSync = false;
+    expect(requests).toBe(1);
+    const restarted = await open();
+    expect(await restarted.settle(firstTurn, signal)).toMatchObject({
+      kind: "paused", calls: [], usage: { input_tokens: 19, output_tokens: 7 },
+    });
+    await restarted.submit(firstTurn, signal);
+    expect(await restarted.settle(firstTurn, signal)).toMatchObject({ kind: "finished", text: "Confirmed once." });
+    expect(executions).toBe(1);
+    expect(requests).toBe(2);
+  },
+);
