@@ -9,7 +9,7 @@ import LlmRuntime, {
   freezeMessage,
   requiredImageOffload,
 } from "@deepseek-ai/dsh-llm";
-import type { LlmFailure, RequestMessage, StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
+import type { ImageBlock, LlmFailure, RequestMessage, StreamChunk, TokenUsage, UserMessage } from "@deepseek-ai/dsh-llm";
 import {
   DeepSeekAdapter,
   DeepSeekFileStore,
@@ -27,11 +27,11 @@ import { decodeJsonObject } from "./Json.ts";
 import { latestSegment, omitUnpublishedTurns, operationEvents, operationStart, segmentEvents } from "./History.ts";
 import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts";
 import { applyToolResult, parkedModelCalls } from "./ParkedTools.ts";
-import type { ParkedTools } from "./ParkedTools.ts";
+import type { ParkedToolResult, ParkedTools } from "./ParkedTools.ts";
 import { durableSessionLog } from "./SessionLog.ts";
 import { withDeepSeekDispatch } from "./WorkerdTransport.ts";
 import { DeepSeekImageAdmissionError } from "./Types.ts";
-import type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
+import type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage } from "./Types.ts";
 
 export type { StreamChunk } from "./StreamChunk.ts";
 export { DeepSeekImageAdmissionError };
@@ -397,6 +397,28 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
           .join("\n\n"),
     });
   };
+  const imageToolFailure = (text: string, notice: string): ParkedToolResult => ({
+    kind: "result",
+    text: text === "" ? notice : `${text}\n${notice}`,
+    isError: true,
+  });
+  const prepareToolResult = async (
+    { text, isError, images: input }: Extract<DeepSeekToolOutcome<Action>, { kind: "result" }>,
+    signal: AbortSignal,
+  ): Promise<ParkedToolResult> => {
+    if (input === undefined || input.length === 0) return { kind: "result", text, isError };
+    if (images === undefined) {
+      return imageToolFailure(text, "This tool result requires a vision model and an Images binding.");
+    }
+    try {
+      return { kind: "result", text, isError, imageBlocks: await images.admit(input, signal) };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof DeepSeekImageAdmissionError)) throw error;
+      return imageToolFailure(text, error.message);
+    }
+  };
+  const completedToolImages = new WeakMap<object, ReadonlyArray<ImageBlock>>();
   let registrations: Array<() => void> = [];
   const registerTools = (
     context: Context,
@@ -415,6 +437,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
           output: {
             schema: { type: "string" },
             render: (_, value) => [{ type: "text", text: String(value) }],
+          },
+          finalizeContent: (execution, result) => {
+            const imageBlocks = completedToolImages.get(execution);
+            return imageBlocks === undefined || execution.signal.aborted
+              ? undefined
+              : [...result.content, ...imageBlocks];
           },
           execute: async (input, execution) => {
             const active = current;
@@ -443,7 +471,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
               execution.concludeTurn();
               return options.waitingForTool ?? "Waiting for the tool result.";
             }
-            const { text, isError } = outcome;
+            const { text, isError, imageBlocks } = await prepareToolResult(outcome, execution.signal);
+            if (imageBlocks !== undefined) completedToolImages.set(execution, imageBlocks);
             if (isError) {
               throw new Error(text || "Workspace tool failed.");
             }
@@ -470,7 +499,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   interface Submission {
     readonly operationId: string;
     readonly completion: Promise<void>;
-    imageAdmission?: AbortController;
+    imageAdmission?: { readonly controller: AbortController; readonly initial: boolean };
   }
   let submitting: Submission | undefined;
   let maintenance: Promise<void> | undefined;
@@ -645,20 +674,31 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       if (tool.outcome !== undefined) return tool.outcome;
       const modelCall = modelCalls[index];
       if (modelCall === undefined) throw new Error("A parked DeepSeek tool has no native call event.");
-      const outcome = await options.tools.call(request, tool.call, signal, { sequence: modelCall.seq });
-      storage.transactionSync(() => {
-        const latest = readParked(request.operationId);
-        const retained = latest?.tools[index];
-        if (latest === undefined || retained?.call.id !== tool.call.id || retained.call.name !== tool.call.name) {
-          throw new Error("The parked DeepSeek tool changed while it was running.");
-        }
-        const tools = latest.tools.slice();
-        tools[index] = outcome.kind === "paused"
-          ? { ...retained, action: outcome.action }
-          : { ...retained, action: null, outcome };
-        storage.kv.put(parkedKey(request.operationId), { ...latest, tools });
-      });
-      return outcome;
+      const save = (outcome: ParkedToolResult | { readonly kind: "paused"; readonly action: Action }) => {
+        storage.transactionSync(() => {
+          const latest = readParked(request.operationId);
+          const retained = latest?.tools[index];
+          if (latest === undefined || retained?.call.id !== tool.call.id || retained.call.name !== tool.call.name) {
+            throw new Error("The parked DeepSeek tool changed while it was running.");
+          }
+          const tools = latest.tools.slice();
+          tools[index] = outcome.kind === "paused"
+            ? { ...retained, action: outcome.action }
+            : { ...retained, action: null, outcome };
+          storage.kv.put(parkedKey(request.operationId), { ...latest, tools });
+        });
+        return outcome;
+      };
+      const returned = await options.tools.call(request, tool.call, signal, { sequence: modelCall.seq });
+      if (returned.kind === "paused") return save(returned);
+      const { kind, text, isError, images: input } = returned;
+      if (input === undefined || input.length === 0) return save({ kind, text, isError });
+      // The host tool already returned. Claim its result before asynchronous image
+      // preparation so a restart never repeats the host callback.
+      save(imageToolFailure(text, "The tool's images were interrupted before they could be prepared."));
+      const outcome = await prepareToolResult(returned, signal);
+      signal.throwIfAborted();
+      return save(outcome);
     }));
     const outcomes = results.map((result) => {
       if (result.status === "rejected") throw result.reason;
@@ -713,7 +753,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       } satisfies ParkedTools<Action>);
     });
     // An empty user message wakes the native loop and has no blocks on the wire.
-    await wake(handle, request, segment, message);
+    await wake(handle, request, segment, message, () =>
+      !signal.aborted && !wasCancelled(readOperation(request.operationId)));
   };
   const cancelParked = (operationId: string) => {
     const operation = readOperation(operationId);
@@ -730,9 +771,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
     const live = current;
     const stopping = live?.request.operationId === operationId;
     const admission = submitting?.operationId === operationId ? submitting.imageAdmission : undefined;
-    if (admission !== undefined && !stopping && !admission.signal.aborted) {
-      storage.kv.put(preparationCancellation(operationId), true);
-      admission.abort();
+    if (admission !== undefined && !stopping && !admission.controller.signal.aborted) {
+      if (admission.initial) storage.kv.put(preparationCancellation(operationId), true);
+      admission.controller.abort();
       return true;
     }
     if (stopping) {
@@ -763,13 +804,16 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       }
 
       const inputImages = request.images ?? [];
-      const admission = operation === undefined && inputImages.length > 0 ? new AbortController() : undefined;
+      const preparingInputImages = operation === undefined && inputImages.length > 0;
+      const admission = preparingInputImages || (parked !== undefined && images !== undefined)
+        ? new AbortController()
+        : undefined;
       const signal = admission === undefined ? callerSignal : AbortSignal.any([callerSignal, admission.signal]);
       const completion = Promise.resolve().then(async () => {
         if (maintenance !== undefined) await maintenance;
         signal.throwIfAborted();
         // Schedule recovery before publishing the start cursor or entering model code.
-        if (admission === undefined && options.recoveryAlarm !== false) {
+        if (!preparingInputImages && options.recoveryAlarm !== false) {
           await options.storage.setAlarm(Date.now() + 5000);
         }
         signal.throwIfAborted();
@@ -814,7 +858,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
         omitUnpublishedTurns(handle.agent.session, history, offset, unpublished);
         await seedPublishedHistory(handle, signal);
         if (cancellationPending) await repairCancelled(handle, signal);
-        if (admission !== undefined && options.recoveryAlarm !== false) {
+        if (preparingInputImages && options.recoveryAlarm !== false) {
           await options.storage.setAlarm(Date.now() + 5000);
         }
         signal.throwIfAborted();
@@ -830,7 +874,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       const submission: Submission = {
         operationId: request.operationId,
         completion,
-        ...(admission === undefined ? {} : { imageAdmission: admission }),
+        ...(admission === undefined ? {} : { imageAdmission: { controller: admission, initial: preparingInputImages } }),
       };
       submitting = submission;
       try {

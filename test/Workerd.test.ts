@@ -27,6 +27,19 @@ const validImage = {
   data: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGOQDD1BEmIY1TCqYfhqAAAf1jYQ+DKwBwAAAABJRU5ErkJggg==",
 };
 const confirm = { tool: "confirm", refusal: undefined };
+const toolResultFrom = (request: string) => JSON.parse(request).messages
+  .flatMap(({ content }: { content: unknown[] }) => content)
+  .find((part: { type?: string }) => part.type === "tool_result");
+const toolResultImages = (request: string) => toolResultFrom(request)?.content
+  .filter((part: { type?: string }) => part.type === "image")
+  .map((part: { source: unknown }) => part.source);
+const expectToolImage = (request: string) => {
+  const images = toolResultImages(request);
+  expect(images).toEqual([{ type: "base64", media_type: "image/jpeg", data: expect.any(String) }]);
+  expect(Buffer.from(images[0].data, "base64").subarray(0, 3)).toEqual(Buffer.from([255, 216, 255]));
+  expect(toolResultFrom(request)).toHaveProperty("tool_use_id", "toolu_confirmation");
+  return images;
+};
 const refused = {
   kind: "refused",
   text: "The model refused to complete the request.",
@@ -53,6 +66,35 @@ const emptyUsage = {
 it.each([
   { name: "parked tool", answer: confirm, route: hostRoute },
   { name: "parked tool with inline image history", answer: confirm, route: hostRoute, image: validImage },
+  { name: "parked tool with an image result", answer: confirm, route: hostRoute, resultImage: validImage },
+  {
+    name: "parked tool with incompatible image media",
+    answer: confirm,
+    route: hostRoute,
+    resultImage: { ...validImage, media_type: "image/jpeg" },
+    invalidImage: true,
+  },
+  {
+    name: "parked tool whose image preparation is interrupted",
+    answer: confirm,
+    route: hostRoute,
+    resultImage: validImage,
+    stopImage: "crash",
+  },
+  {
+    name: "cancelled parked tool image preparation",
+    answer: confirm,
+    route: hostRoute,
+    resultImage: validImage,
+    stopImage: "cancel",
+  },
+  {
+    name: "immediately failed tool with an image result",
+    answer: confirm,
+    route: hostRoute,
+    resultImage: validImage,
+    immediateTool: true,
+  },
   { name: "parked tool with opted-in reasoning", answer: confirm, route: hostRoute, includeReasoning: true },
   { name: "parked tool with reasoning omitted by default", answer: confirm, route: hostRoute, includeReasoning: false },
   { name: "cancellation of a parked tool", answer: confirm, route: hostRoute, cancelAfterPark: true },
@@ -129,9 +171,12 @@ it.each([
             compatibilityDate,
             compatibilityFlags,
             durableObjects: { SESSION: { className: "Session", useSQLite: true } },
-            ...("image" in scenario ? { images: { binding: "IMAGES" } } : {}),
+            ...("image" in scenario || "resultImage" in scenario ? { images: { binding: "IMAGES" } } : {}),
             bindings: {
               ...("image" in scenario ? { INPUT_IMAGES: [scenario.image] } : {}),
+              ...("resultImage" in scenario ? { RESULT_IMAGES: [scenario.resultImage] } : {}),
+              ...("immediateTool" in scenario ? { IMMEDIATE_TOOLS: true, TOOL_ERROR: true } : {}),
+              HOLD_IMAGE: "stopImage" in scenario,
               MULTI_TOOLS: crashDuringResume,
               INCLUDE_REASONING: includeReasoning,
               PROVIDER_ROUTE: {
@@ -150,7 +195,7 @@ it.each([
                 authorization: request.headers.get("authorization"),
               });
               requests.push(await request.text());
-              if ("image" in scenario) {
+              if ("image" in scenario || "resultImage" in scenario) {
                 expect(request.headers.get("anthropic-beta") ?? "").not.toContain("files-api");
               }
               if (requests.length === 2 && continuation === "failed") {
@@ -186,6 +231,24 @@ it.each([
       const start = await worker.dispatchFetch("http://example.test/", { method: "POST" });
       expect(start.status, await start.clone().text()).toBe(200);
       const initial = await start.json();
+      if ("immediateTool" in scenario) {
+        expect(initial).toMatchObject({ kind: "finished", text: "Continuation received." });
+        expect(requests).toHaveLength(2);
+        expect(toolResultFrom(requests[1]!)).toMatchObject({ is_error: true });
+        const images = expectToolImage(requests[1]!);
+        await worker.dispose();
+        worker = open();
+        const receipt = await worker.dispatchFetch("http://example.test/");
+        expect(await receipt.json()).toEqual(initial);
+        expect(requests).toHaveLength(2);
+        const next = await worker.dispatchFetch("http://example.test/followup", { method: "POST" });
+        expect(await next.json()).toMatchObject({ kind: "finished" });
+        expect(requests).toHaveLength(3);
+        expect(toolResultImages(requests[2]!)).toEqual(images);
+        const counts = await worker.dispatchFetch("http://example.test/tool-stats");
+        expect(await counts.json()).toEqual({ confirm: { started: 1, completed: 1 } });
+        return;
+      }
       if (crashDuringResume) {
         expect(initial).toMatchObject({
           kind: "paused", calls: [{ tool: "confirm" }, { tool: "review" }],
@@ -249,6 +312,48 @@ it.each([
         expect(requests[1]).not.toContain("toolu_confirmation");
         return;
       }
+      if ("stopImage" in scenario) {
+        const running = worker.dispatchFetch("http://example.test/answer", { method: "POST" })
+          .then(async (response) => {
+            await response.text();
+            return response.status;
+          })
+          .catch(() => 0);
+        await expect.poll(async () => (await worker!.dispatchFetch("http://example.test/image-started")).json(), {
+          timeout: 10_000,
+        }).toBe(true);
+        if (scenario.stopImage === "cancel") {
+          const cancelled = await worker.dispatchFetch("http://example.test/cancel", { method: "POST" });
+          expect(await cancelled.json()).toBe(true);
+          await worker.dispatchFetch("http://example.test/release-image");
+          expect(await running).toBe(200);
+          const settled = await worker.dispatchFetch("http://example.test/");
+          expect(await settled.json()).toEqual({ kind: "interrupted", cause: "cancelled" });
+          expect(requests).toHaveLength(1);
+          const stored = await worker.dispatchFetch("http://example.test/image-count");
+          expect(await stored.json()).toBe(0);
+          return;
+        }
+        await worker.dispatchFetch("http://example.test/crash", { method: "POST" }).catch(() => {});
+        expect(await running).not.toBe(200);
+        await worker.dispose();
+        worker = open();
+        expect(requests).toHaveLength(1);
+
+        const recovered = await worker.dispatchFetch("http://example.test/answer", { method: "POST" });
+        expect(await recovered.json()).toMatchObject({ kind: "finished", text: "Continuation received." });
+        expect(requests).toHaveLength(2);
+        expect(toolResultFrom(requests[1]!)).toMatchObject({
+          is_error: true,
+          content: [{
+            type: "text",
+            text: "confirmed by the caller\nThe tool's images were interrupted before they could be prepared.",
+          }],
+        });
+        const counts = await worker.dispatchFetch("http://example.test/tool-stats");
+        expect(await counts.json()).toEqual({ confirm: { started: 1, completed: 1 } });
+        return;
+      }
       const followupPath = parked ? "answer" : "followup";
       const resumed = await worker.dispatchFetch(`http://example.test/${followupPath}`, { method: "POST" });
       const final = await resumed.json();
@@ -298,6 +403,31 @@ it.each([
         expect(firstImage).toMatchObject({ type: "base64", media_type: "image/jpeg" });
         expect(Buffer.from(firstImage.data, "base64").subarray(0, 3)).toEqual(Buffer.from([255, 216, 255]));
         expect(imageFrom(requests[1]!)).toEqual(firstImage);
+      }
+      if ("invalidImage" in scenario) {
+        expect(toolResultFrom(requests[1]!)).toMatchObject({
+          is_error: true,
+          content: [{
+            type: "text",
+            text: "confirmed by the caller\nThe image could not be admitted. Check its format and size.",
+          }],
+        });
+        expect(toolResultImages(requests[1]!)).toEqual([]);
+        const stored = await worker.dispatchFetch("http://example.test/image-count");
+        expect(await stored.json()).toBe(0);
+      } else if ("resultImage" in scenario) {
+        const images = expectToolImage(requests[1]!);
+        await worker.dispose();
+        worker = open();
+        const settled = await worker.dispatchFetch("http://example.test/");
+        expect(await settled.json()).toEqual(final);
+        expect(requests).toHaveLength(2);
+        const next = await worker.dispatchFetch("http://example.test/followup", { method: "POST" });
+        expect(await next.json()).toMatchObject({ kind: "finished" });
+        expect(requests).toHaveLength(3);
+        expect(toolResultImages(requests[2]!)).toEqual(images);
+        const counts = await worker.dispatchFetch("http://example.test/tool-stats");
+        expect(await counts.json()).toEqual({ confirm: { started: 1, completed: 1 } });
       }
       if (parked) {
         expect(requests.at(-1)).toContain("confirmed by the caller");

@@ -77,7 +77,7 @@ export class Session extends DurableObject {
           }));
         },
         call: async (_turn, { name }) => {
-          if (storage.kv.get("confirmed") !== true) {
+          if (this.env.IMMEDIATE_TOOLS !== true && storage.kv.get("confirmed") !== true) {
             return { kind: "paused", action: { tool: name } };
           }
           const starts = `started:${name}`;
@@ -87,7 +87,12 @@ export class Session extends DurableObject {
           }
           const completes = `completed:${name}`;
           storage.kv.put(completes, (storage.kv.get(completes) ?? 0) + 1);
-          return { kind: "result", text: name === "confirm" ? "confirmed by the caller" : "review completed", isError: false };
+          return {
+            kind: "result",
+            text: name === "confirm" ? "confirmed by the caller" : "review completed",
+            isError: this.env.TOOL_ERROR === true,
+            ...(this.env.RESULT_IMAGES === undefined ? {} : { images: this.env.RESULT_IMAGES }),
+          };
         },
       },
     });
@@ -99,6 +104,9 @@ export class Session extends DurableObject {
       return Response.json(null);
     }
     if (path === "/alarm") return Response.json(await storage.getAlarm());
+    if (path === "/image-count") {
+      return Response.json((await storage.list({ prefix: "dsh-image:" })).size);
+    }
     if (path === "/model-efforts") {
       const events = await storage.list({ prefix: "dsh-event:workerd-test:" });
       const efforts = [...events.values()]
@@ -116,7 +124,7 @@ export class Session extends DurableObject {
         completed: storage.kv.get(`completed:${name}`) ?? 0,
       }])));
     }
-    if (path === "/crash" && request.method === "POST" && this.env.MULTI_TOOLS) {
+    if (path === "/crash" && request.method === "POST" && (this.env.MULTI_TOOLS || this.env.HOLD_IMAGE)) {
       this.ctx.abort("Stop the isolated tool fixture.");
     }
     if (path === "/cancel" && request.method === "POST") {

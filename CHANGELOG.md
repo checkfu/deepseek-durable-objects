@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return inline images from engine tools for vision models. Restarting image preparation does not repeat a completed tool.
+
 - Hosts can set the maximum number of images in a combined turn.
 - Send images to a vision model through the engine with a Cloudflare Images binding. Image references survive restart, and older images are pruned from model input as the request budget fills.
 - Set reasoning effort on an individual engine turn without changing the default for later turns.
