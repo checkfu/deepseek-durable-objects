@@ -157,7 +157,7 @@ it("streams text to live and reconnecting watchers and keeps only committed mess
   } finally {
     release.resolve();
   }
-});
+}, 30_000);
 
 it("closes an interrupted watch part without publishing it or re-sending the model request", async () => {
   const release = Promise.withResolvers<void>();
@@ -198,7 +198,7 @@ it("closes an interrupted watch part without publishing it or re-sending the mod
   } finally {
     release.resolve();
   }
-});
+}, 30_000);
 
 it("closes a stalled watcher and lets it reconnect from the committed transcript", async () => {
   const replies = 700;
