@@ -1,11 +1,31 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { expect, it } from "vitest";
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
+
+const require = createRequire(import.meta.url);
+const wrangler = join(dirname(require.resolve("wrangler/package.json")), "bin/wrangler.js");
+const tsc = join(dirname(require.resolve("typescript/package.json")), "bin/tsc");
+
+const build = async (directory: string) => {
+  const outdir = join(directory, "build");
+  execFileSync(process.execPath, [wrangler, "deploy", "--dry-run", "--minify", "--outdir", outdir], {
+    cwd: directory,
+    stdio: "pipe",
+    timeout: 30_000,
+    env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+  });
+  const modules = (await readdir(outdir)).filter((file) => /\.m?js$/u.test(file));
+  expect(modules).toHaveLength(1);
+  const script = join(outdir, modules[0]!);
+  expect((await stat(script)).size).toBeLessThanOrEqual(600_000);
+  return script;
+};
 
 it("recovers the installed Worker starter by alarm without a second model request", async () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
@@ -17,33 +37,41 @@ it("recovers the installed Worker starter by alarm without a second model reques
       ["pm", "pack", "--ignore-scripts", "--quiet", "--destination", consumer],
       { cwd: root, encoding: "utf8" },
     ).trim();
+    expect((await stat(tarball)).size).toBeLessThanOrEqual(300 * 1024);
     execFileSync(
       "npm",
       [
         "install",
         "--ignore-scripts",
         "--strict-peer-deps",
-        "--prefer-offline",
+        "--offline",
         "--no-audit",
         "--no-fund",
         tarball,
-        "@alchemy.run/cloudflare-runtime@2.0.0-beta.87",
-        "rolldown@1.2.16",
+
       ],
       { cwd: consumer, stdio: "pipe", timeout: 90_000 },
     );
+    await expect(access(join(consumer, "node_modules/@deepseek-ai"))).rejects.toMatchObject({ code: "ENOENT" });
     const example = join(consumer, "worker");
     await cp(join(consumer, "node_modules/@checkfu/deepseek-durable-objects/examples/worker"), example, {
       recursive: true,
     });
-    execFileSync(process.execPath, ["build.mjs"], { cwd: example, stdio: "pipe", timeout: 30_000 });
+    const script = await build(example);
+    const typeFixture = join(consumer, "consumer.mts");
+    await cp(join(root, "test/fixtures/installed-types.mts"), typeFixture);
+    execFileSync(process.execPath, [tsc, "--noEmit", "--strict", "--module", "NodeNext", "--target", "ES2024", typeFixture], {
+      cwd: consumer,
+      stdio: "pipe",
+      timeout: 30_000,
+    });
     const config = JSON.parse(await readFile(join(example, "wrangler.jsonc"), "utf8"));
     const requests: Array<string> = [];
     const open = () =>
       new Miniflare(
         convertV4MiniflareOptions({
           modulesRoot: example,
-          modules: [{ type: "ESModule", path: join(example, config.main) }],
+          modules: [{ type: "ESModule", path: script }],
           compatibilityDate: config.compatibility_date,
           compatibilityFlags: config.compatibility_flags,
           durableObjects: {
@@ -105,6 +133,38 @@ it("recovers the installed Worker starter by alarm without a second model reques
     expect(requests).toHaveLength(3);
     expect(requests[2]).toContain("One prompt.");
     expect(requests[2]).not.toContain("Hold this request");
+
+    await worker.dispose();
+    worker = undefined;
+    const routed = join(consumer, "routed");
+    const routedConfig = { ...config, main: "worker.mjs", vars: {} };
+    await cp(join(root, "test/fixtures/worker.mjs"), join(routed, "worker.mjs"));
+    await writeFile(join(routed, "wrangler.jsonc"), JSON.stringify(routedConfig));
+    const routeScript = await build(routed);
+    const observed: Array<unknown> = [];
+    worker = new Miniflare(convertV4MiniflareOptions({
+      modulesRoot: routed,
+      modules: [{ type: "ESModule", path: routeScript }],
+      compatibilityDate: config.compatibility_date,
+      compatibilityFlags: config.compatibility_flags,
+      durableObjects: { SESSION: { className: "Session", useSQLite: true } },
+      bindings: { PROVIDER_ROUTE: { provider: "openrouter", baseUrl: null, effort: "max" } },
+      outboundService: async (request) => {
+        expect(request.url).toBe("https://openrouter.ai/api/v1/messages");
+        expect(request.headers.get("authorization")).toBe("Bearer fixture");
+        expect(request.headers.get("x-dispatched-by")).toBe("host");
+        expect(request.headers.has("x-deepseek-harness-user-id")).toBe(false);
+        expect(request.headers.has("x-deepseek-harness-session-id")).toBe(false);
+        observed.push(await request.json());
+        return scriptedMessage(1, { text: "Routed successfully." });
+      },
+    }));
+    const response = await worker.dispatchFetch("http://example.test/turn", { method: "POST" });
+    expect(await response.json()).toMatchObject({ kind: "finished", text: "Routed successfully." });
+    expect(observed).toMatchObject([{ thinking: { type: "adaptive" } }]);
+    const accounting = await worker.dispatchFetch("http://example.test/accounting");
+    expect(await accounting.json()).toEqual({ dispatches: 1, closed: true, outputTokens: 7 });
+
   } finally {
     await worker?.dispose();
     await rm(consumer, { recursive: true, force: true });

@@ -1,13 +1,27 @@
 {
   "name": "deepseek-session",
-  "main": "build/worker.mjs",
+  "main": "worker.mjs",
   "compatibility_date": "2026-11-17",
-  "compatibility_flags": ["nodejs_compat"],
-  "no_bundle": true,
-  "build": { "command": "node build.mjs", "watch_dir": "worker.mjs" },
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "durable_objects": {
-    "bindings": [{ "name": "SESSION", "class_name": "Session" }]
+    "bindings": [
+      {
+        "name": "SESSION",
+        "class_name": "Session"
+      }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session"] }],
-  "vars": { "DEEPSEEK_MODEL": "deepseek-flash" }
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "Session"
+      ]
+    }
+  ],
+  "vars": {
+    "DEEPSEEK_MODEL": "deepseek-flash"
+  }
 }

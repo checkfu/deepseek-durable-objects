@@ -26,7 +26,7 @@ jobs:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: bun run verify
-      - run: test -z "$(git status --porcelain --untracked-files=all -- dist)"
+      - run: test -z "$(git status --porcelain --untracked-files=all -- dist THIRD_PARTY_LICENSES.md)"
       - name: Verify the installed tarball in Node and Bun
         shell: bash
         run: |

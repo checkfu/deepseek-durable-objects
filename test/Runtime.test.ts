@@ -36,7 +36,8 @@ it("requires a custom provider endpoint before opening the runtime", async () =>
   ).rejects.toThrow("A base URL is required for a custom DeepSeek provider.");
 });
 
-it("runs without a Checkfu host and restores the native conversation in a new runtime", async () => {
+it.each([false, true])("runs without a Checkfu host and restores the native conversation (legacy observer %s)", async (legacy) => {
+  let chunks = 0;
   const requests: Array<string> = [];
   const provider = createServer((request, response) => {
     void text(request).then(
@@ -87,6 +88,14 @@ it("runs without a Checkfu host and restores the native conversation in a new ru
         apiKey: "fixture",
         reasoningEffort: "low",
         baseUrl: `http://127.0.0.1:${address.port}`,
+        ...(legacy ? {
+          recordRequests: () => async function* (source) {
+            for await (const chunk of source) {
+              chunks++;
+              yield chunk;
+            }
+          },
+        } : {}),
         tools: {
           list: async () => [],
           call: async () => {
@@ -108,6 +117,7 @@ it("runs without a Checkfu host and restores the native conversation in a new ru
       text: "Violet is still saved.",
     });
     expect(requests).toHaveLength(2);
+    if (legacy) expect(chunks).toBeGreaterThan(0);
     for (const request of requests) {
       expect(JSON.parse(request)).toMatchObject({ output_config: { effort: "low" } });
     }
