@@ -45,7 +45,15 @@ type SessionState = {
   readonly route?: { readonly provider: string; readonly model: string };
 };
 type Engine = Awaited<ReturnType<typeof openDeepSeekSession<DeepSeekTurn, DeepSeekApproval>>>;
-type Drive = { readonly id: string; readonly generation: number; readonly controller: AbortController; engineId?: string };
+type WatchChunk = Extract<SessionEvent, { type: "chunk" }>["chunk"];
+type PreviewText = { readonly id: string; text: string; closed: boolean };
+type Drive = {
+  readonly id: string;
+  readonly generation: number;
+  readonly controller: AbortController;
+  previews?: PreviewText[];
+  engineId?: string;
+};
 
 const prefix = "deepseek-harness:";
 const operationKey = (id: string) => `${prefix}op:${id}`;
@@ -57,6 +65,8 @@ const unpublishedKey = `${prefix}unpublished`;
 const sessionKey = `${prefix}session`;
 const jobId = "deepseek-turns";
 const heartbeatMs = 30_000;
+const watchEventLimit = 512;
+const watchTextLimit = 1_000_000;
 const root = "";
 const completedTool = (text: string, isError = false): ToolResult => ({ kind: "result", text, isError });
 
@@ -245,7 +255,9 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
       if (this.#admissions > 0) return { rescheduleAt: Date.now() + heartbeatMs };
       return;
     }
-    const drive: Drive = { id: op.id, generation: this.#state().generation, controller: new AbortController() };
+    const drive: Drive = {
+      id: op.id, generation: this.#state().generation, controller: new AbortController(),
+    };
     this.#drive = drive;
     let memoryReset = false;
     const tracked = this.#advance(op, drive).catch(async (error: unknown) => {
@@ -375,6 +387,7 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     this.#emit({ type: "operation", status: { operationId: op.id, status: "placed" } });
     const engine = await this.#open(turn);
     if (drive.controller.signal.aborted) return;
+    drive.previews = [];
     this.#emit({ type: "run-start", operations: [op.id] });
     const deadline = AbortSignal.timeout(this.#options.turnTimeoutMs ?? 120_000);
     const signal = AbortSignal.any([drive.controller.signal, deadline]);
@@ -389,13 +402,14 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
         await engine.submit(turn, signal);
         outcome = await engine.settle(turn, signal);
       }
+      this.#endPreviews(drive);
       if (drive.generation !== this.#state().generation || this.#operation(op.id)?.result !== undefined) return;
       if (outcome === null) throw new Error("The DeepSeek operation has no outcome.");
       if (outcome.kind === "missing-credentials" && resumeFrom !== undefined) {
         await engine.cancel(turn.operationId);
       }
-      const messages: TranscriptMessage[] = [];
       this.#complete(op.id, resultOf(outcome), () => {
+        const messages: TranscriptMessage[] = [];
         if (outcome.kind === "paused") {
           this.#kv.put(parkedKey, {
             ...placement, resumeFrom: outcome.calls.map(({ approvalId }) => approvalId), approvals: outcome.calls,
@@ -414,13 +428,15 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
           }
         }
         for (const message of messages) this.#saveMessage(message);
+        return messages;
       });
-      for (const message of messages) this.#emit({ type: "message", message });
     } catch (error) {
       if (!signal.aborted || isDurableObjectMemoryLimitReset(error)) throw error;
+      this.#endPreviews(drive);
       if (drive.generation === this.#state().generation) this.#interrupt(op.id, turn.operationId, "aborted");
     } finally {
       signal.removeEventListener("abort", stop);
+      this.#endPreviews(drive);
       this.#emit({ type: "run-end", operations: [op.id] });
     }
   }
@@ -455,13 +471,15 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     this.#emit({ type: "operation", status: completed });
   }
 
-  #complete(id: string, result: Result, update?: () => void) {
+  #complete(id: string, result: Result, update?: () => readonly TranscriptMessage[] | void) {
     const op = this.#operation(id);
     if (op === undefined || op.result !== undefined) return;
-    const completed = this.#storage.transactionSync(() => {
-      update?.();
-      return this.#writeResult(op, result);
+    const { completed, messages } = this.#storage.transactionSync(() => {
+      const messages = update?.();
+      return { completed: this.#writeResult(op, result), messages };
     });
+    // Channels associates the already delivered messages with the settled operation.
+    for (const message of messages ?? []) this.#emit({ type: "message", message });
     this.#publishResult(completed);
   }
 
@@ -474,6 +492,7 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
       apiKey,
       baseUrl: options.baseUrl ?? null,
       recoveryAlarm: false,
+      startPreview: (operationId) => this.#startPreview(operationId),
       ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
       ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
       ...(options.fetchUpstream === undefined ? {} : { fetchUpstream: options.fetchUpstream }),
@@ -583,7 +602,10 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
         }
         return completed;
       });
-      if (drive !== undefined && targets.some((op) => op.id === drive.id)) drive.controller.abort();
+      if (drive !== undefined && targets.some((op) => op.id === drive.id)) {
+        drive.controller.abort();
+        this.#endPreviews(drive);
+      }
       for (const result of results) this.#publishResult(result);
       for (const turn of turns.values()) {
         await this.#open(turn).then((engine) => engine.cancel(turn.operationId)).catch(() => {});
@@ -612,6 +634,38 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     }
   }
 
+  #closePreview(drive: Drive) {
+    const preview = drive.previews?.at(-1);
+    if (preview === undefined || preview.closed) return;
+    preview.closed = true;
+    this.#emit({ type: "chunk", chunk: { type: "text-end", id: preview.id } });
+  }
+
+  #endPreviews(drive: Drive) {
+    this.#closePreview(drive);
+    delete drive.previews;
+  }
+
+  #startPreview(operationId: string) {
+    const drive = this.#drive;
+    const previews = drive?.previews;
+    if (drive?.engineId !== operationId || previews === undefined || drive.controller.signal.aborted) return;
+    this.#closePreview(drive);
+    const preview: PreviewText = { id: String(previews.length), text: "", closed: false };
+    return {
+      text: (_part: number, delta: string) => {
+        if (drive.previews !== previews || drive.controller.signal.aborted || preview.closed || !delta) return;
+        if (!preview.text) {
+          previews.push(preview);
+          this.#emit({ type: "chunk", chunk: { type: "text-start", id: preview.id } });
+        }
+        preview.text += delta;
+        this.#emit({ type: "chunk", chunk: { type: "text-delta", id: preview.id, delta } });
+      },
+      thinking: () => {},
+    };
+  }
+
   #emit(event: SessionEvent) {
     for (const watcher of this.#watchers) watcher(event);
   }
@@ -621,25 +675,53 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     const closed = Promise.withResolvers<void>();
     const queued: SessionEvent[] = [];
     let listener: ((events: readonly SessionEvent[]) => Promise<void>) | undefined;
-    let delivery = Promise.resolve();
+    let draining = false;
     let stopped = false;
-    const receive = (event: SessionEvent) => {
-      queued.push(event);
-      if (listener !== undefined) send();
-    };
+    let queuedText = 0;
     const stop = async () => {
       stopped = true;
+      listener = undefined;
       queued.length = 0;
+      queuedText = 0;
       this.#watchers.delete(receive);
       closed.resolve();
     };
-    const send = () => {
-      const deliver = listener;
-      if (stopped || deliver === undefined || queued.length === 0) return;
-      const batch = queued.splice(0);
-      delivery = delivery.then(() => stopped ? undefined : deliver(batch)).catch(stop);
+    const send = async () => {
+      if (draining || stopped) return;
+      draining = true;
+      try {
+        // Finish emitting the current state transition before invoking the listener.
+        await Promise.resolve();
+        while (!stopped && listener !== undefined && queued.length > 0) {
+          const batch = queued.splice(0);
+          queuedText = 0;
+          await listener(batch);
+        }
+      } catch {
+        await stop();
+      } finally {
+        draining = false;
+      }
+    };
+    const receive = (event: SessionEvent) => {
+      if (event.type === "chunk" && event.chunk.type === "text-delta") {
+        queuedText += event.chunk.delta.length;
+      }
+      if (queued.length >= watchEventLimit || queuedText > watchTextLimit) {
+        // A disconnected or stalled observer can reopen from the latest snapshot.
+        void stop();
+        return;
+      }
+      queued.push(event);
+      if (listener !== undefined) void send();
     };
     this.#watchers.add(receive);
+    const run = this.#drive;
+    const partial = run?.previews?.flatMap(({ id, text, closed }): WatchChunk[] => [
+      { type: "text-start", id },
+      { type: "text-delta", id, delta: text },
+      ...(closed ? [{ type: "text-end", id } as const] : []),
+    ]);
     return {
       state: {
         messages: this.#storage.sql.exec<{ body: string }>(
@@ -647,9 +729,15 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
           this.#state().generation,
         ).toArray().map(({ body }) => JSON.parse(body) as TranscriptMessage),
         pending: this.#pending().map(({ id, status }) => ({ operationId: id, status })),
-        ...(this.#drive === undefined ? {} : { run: { operations: [this.#drive.id] } }),
+        ...(run === undefined || partial === undefined ? {} : {
+          run: { operations: [run.id], ...(partial.length > 0 ? { partial } : {}) },
+        }),
       },
-      start(next) { listener = next; send(); },
+      start(next) {
+        if (stopped) return;
+        listener = next;
+        void send();
+      },
       stop,
       closed: closed.promise,
     };
