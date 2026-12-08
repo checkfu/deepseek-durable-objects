@@ -1042,17 +1042,18 @@ var DeepSeekHarness = class extends LifecycleCapability {
 			accepted: false
 		};
 		const normalized = normalize(input);
-		const checkBusy = () => {
+		const checkAdmission = () => {
 			if (this.#resetting || normalized.kind === "prompt" && this.#options.busy === "reject" && (this.#drive !== void 0 || this.#parked() !== void 0 || this.#pending().length > 0)) throw new DeepSeekHarnessBusy("The session has unfinished work.");
+			if (normalized.kind === "prompt" && this.#messageRole(normalized.messageId ?? id) !== void 0) throw new TypeError("A transcript message already uses this ID.");
 		};
-		checkBusy();
+		checkAdmission();
 		this.#admissions++;
 		let accepted;
 		try {
 			await this.#wake();
 			accepted = this.#storage.transactionSync(() => {
 				if (this.#kv.get(seenKey(id)) !== void 0) return false;
-				checkBusy();
+				checkAdmission();
 				this.#kv.put(seenKey(id), true);
 				this.#kv.put(operationKey(id), {
 					id,
@@ -1168,13 +1169,30 @@ var DeepSeekHarness = class extends LifecycleCapability {
 		if (!context.sealed || context.executing?.id !== jobId && !context.purgedRecoveryLoopJobs?.some((job) => job.id === jobId)) return;
 		for (const op of this.#pending()) this.#interrupt(op.id, op.placed?.turn.operationId, "restarted");
 	}
+	#messageRole(id) {
+		return this.#storage.sql.exec("SELECT json_extract(body, '$.role') AS role FROM deepseek_harness_messages WHERE generation = ? AND id = ?", this.#state().generation, id).toArray()[0]?.role;
+	}
+	#newMessageId() {
+		const id = crypto.randomUUID();
+		if (this.#messageRole(id) !== void 0) throw new Error("Could not allocate a transcript message ID.");
+		return id;
+	}
+	#assistantMessageId(id) {
+		if (this.#messageRole(id) !== "user") return id;
+		const key = `${prefix}assistant-message:${id}`;
+		const saved = this.#kv.get(key);
+		if (saved !== void 0) return saved;
+		const replacement = this.#newMessageId();
+		this.#kv.put(key, replacement);
+		return replacement;
+	}
 	#saveMessage(message) {
 		this.#storage.sql.exec(`INSERT INTO deepseek_harness_messages(generation, id, body) VALUES (?, ?, ?)
        ON CONFLICT(generation, id) DO UPDATE SET body = excluded.body`, this.#state().generation, message.id, JSON.stringify(message));
 	}
 	#approvalMessage(call, decision) {
 		return {
-			id: `approval:${call.approvalId}`,
+			id: this.#assistantMessageId(`approval:${call.approvalId}`),
 			role: "assistant",
 			parts: [{
 				type: "tool",
@@ -1262,8 +1280,9 @@ var DeepSeekHarness = class extends LifecycleCapability {
 				...handoff === void 0 ? {} : { systemContext: handoff }
 			}
 		};
+		const requestedId = input.messageId ?? op.id;
 		const message = {
-			id: input.messageId ?? op.id,
+			id: this.#messageRole(requestedId) === void 0 ? requestedId : this.#newMessageId(),
 			role: "user",
 			parts: [{
 				type: "text",
@@ -1343,7 +1362,7 @@ var DeepSeekHarness = class extends LifecycleCapability {
 					if (outcome.kind === "finished" || outcome.kind === "refused") {
 						this.#kv.delete(unpublishedKey);
 						messages.push({
-							id: `reply:${turn.operationId}`,
+							id: this.#assistantMessageId(`reply:${turn.operationId}`),
 							role: "assistant",
 							parts: [{
 								type: "text",
