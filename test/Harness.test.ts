@@ -1,537 +1,755 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { isBuiltin } from "node:module";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { rolldown } from "rolldown";
-import { expect, it } from "vitest";
-import { scriptedMessage } from "./helpers/ScriptedMessages.ts";
-import type { SessionEvent, SessionWatch } from "agents/experimental/channels";
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { isBuiltin } from "node:module"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { convertV4MiniflareOptions, Miniflare } from "miniflare"
+import { rolldown } from "rolldown"
+import { expect, it } from "vitest"
+import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
+import type { SessionEvent, SessionWatch } from "agents/experimental/channels"
 
-type Answer = Parameters<typeof scriptedMessage>[1];
+type Answer = Parameters<typeof scriptedMessage>[1]
 type Bindings = {
-  CRASH_TOOL?: string;
-  BUSY?: string;
-  MISSING_KEY?: boolean;
-  PARALLEL_TOOL_CASE?: "approval" | "crash";
-  REPLAY_SAFE?: boolean;
-  PROVIDER?: "openrouter" | "deepseek";
-};
+	CRASH_TOOL?: string
+	BUSY?: string
+	MISSING_KEY?: boolean
+	PARALLEL_TOOL_CASE?: "approval" | "crash"
+	REPLAY_SAFE?: boolean
+	PROVIDER?: "openrouter" | "deepseek"
+}
 type Session = {
-  request(path: string, body?: object | string): Promise<unknown>;
-  restart(overrides?: Bindings): Promise<void>;
-  readonly upstream: readonly string[];
-};
-
-async function withHarness(
-  respond: (request: string, count: number) => Answer | Response | Promise<Answer | Response>,
-  run: (session: Session) => Promise<void>,
-  bindings: Bindings = {},
-) {
-  const dir = await mkdtemp(join(tmpdir(), "deepseek-harness-"));
-  const script = join(dir, "worker.mjs");
-  const requests: string[] = [];
-  const open = (vars: typeof bindings) => new Miniflare(convertV4MiniflareOptions({
-    modulesRoot: dir,
-    modules: [{ type: "ESModule", path: script }],
-    compatibilityDate: "2026-11-17",
-    compatibilityFlags: ["nodejs_compat"],
-    durableObjects: { AGENT: { className: "Agent", useSQLite: true } },
-    resourcePersistencePath: join(dir, "storage"),
-    bindings: vars,
-    outboundService: async (request) => {
-      const body = await request.text();
-      requests.push(body);
-      expect(request.url).toBe("https://provider.invalid/v1/messages");
-      if (vars.PROVIDER === "openrouter") {
-        expect(request.headers.get("authorization")).toBe("Bearer router-fixture");
-        expect(request.headers.get("x-api-key")).toBeNull();
-      } else {
-        expect(request.headers.get("x-api-key")).toBe("fixture");
-        expect(request.headers.get("authorization")).toBeNull();
-      }
-      const result = await respond(body, requests.length);
-      return result instanceof Response ? result : scriptedMessage(requests.length, result);
-    },
-  }));
-  let worker: Miniflare | undefined;
-  try {
-    const bundle = await rolldown({
-      input: fileURLToPath(new URL("./fixtures/lifecycle-worker.mjs", import.meta.url)),
-      platform: "neutral",
-      external: (id) => isBuiltin(id) || id.startsWith("cloudflare:"),
-      resolve: { mainFields: ["module", "main"] },
-    });
-    try {
-      await bundle.write({ file: script, format: "esm", codeSplitting: false });
-    } finally {
-      await bundle.close();
-    }
-    worker = open(bindings);
-    await run({
-      upstream: requests,
-      async request(path, body) {
-        const response = await worker!.dispatchFetch(`http://example.test/${path}`, body === undefined
-          ? {}
-          : { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
-        if (response.status !== 200) throw new Error(await response.text());
-        return response.json();
-      },
-      async restart(overrides = {}) {
-        await worker!.dispose();
-        worker = open(overrides);
-      },
-    });
-  } finally {
-    await worker?.dispose();
-    await rm(dir, { recursive: true, force: true });
-  }
+	request(path: string, body?: object | string): Promise<unknown>
+	restart(overrides?: Bindings): Promise<void>
+	readonly upstream: readonly string[]
 }
 
-type Approval = { approvalId: string; toolName: string };
-const approval = (call: Approval, approved = true) =>
-  ({ type: "approval", approvalId: call.approvalId, approved });
+async function withHarness(
+	respond: (request: string, count: number) => Answer | Response | Promise<Answer | Response>,
+	run: (session: Session) => Promise<void>,
+	bindings: Bindings = {},
+) {
+	const dir = await mkdtemp(join(tmpdir(), "deepseek-harness-"))
+	const script = join(dir, "worker.mjs")
+	const requests: string[] = []
+	const open = (vars: typeof bindings) =>
+		new Miniflare(
+			convertV4MiniflareOptions({
+				modulesRoot: dir,
+				modules: [{ type: "ESModule", path: script }],
+				compatibilityDate: "2026-11-17",
+				compatibilityFlags: ["nodejs_compat"],
+				durableObjects: { AGENT: { className: "Agent", useSQLite: true } },
+				resourcePersistencePath: join(dir, "storage"),
+				bindings: vars,
+				outboundService: async (request) => {
+					const body = await request.text()
+					requests.push(body)
+					expect(request.url).toBe("https://provider.invalid/v1/messages")
+					if (vars.PROVIDER === "openrouter") {
+						expect(request.headers.get("authorization")).toBe("Bearer router-fixture")
+						expect(request.headers.get("x-api-key")).toBeNull()
+					} else {
+						expect(request.headers.get("x-api-key")).toBe("fixture")
+						expect(request.headers.get("authorization")).toBeNull()
+					}
+					const result = await respond(body, requests.length)
+					return result instanceof Response ? result : scriptedMessage(requests.length, result)
+				},
+			}),
+		)
+	let worker: Miniflare | undefined
+	try {
+		const bundle = await rolldown({
+			input: fileURLToPath(new URL("./fixtures/lifecycle-worker.mjs", import.meta.url)),
+			platform: "neutral",
+			external: (id) => isBuiltin(id) || id.startsWith("cloudflare:"),
+			resolve: { mainFields: ["module", "main"] },
+		})
+		try {
+			await bundle.write({ file: script, format: "esm", codeSplitting: false })
+		} finally {
+			await bundle.close()
+		}
+		worker = open(bindings)
+		await run({
+			upstream: requests,
+			async request(path, body) {
+				const response = await worker!.dispatchFetch(
+					`http://example.test/${path}`,
+					body === undefined
+						? {}
+						: {
+								method: "POST",
+								body: JSON.stringify(body),
+								headers: { "content-type": "application/json" },
+							},
+				)
+				if (response.status !== 200) throw new Error(await response.text())
+				return response.json()
+			},
+			async restart(overrides = {}) {
+				await worker!.dispose()
+				worker = open(overrides)
+			},
+		})
+	} finally {
+		await worker?.dispose()
+		await rm(dir, { recursive: true, force: true })
+	}
+}
+
+type Approval = { approvalId: string; toolName: string }
+const approval = (call: Approval, approved = true) => ({
+	type: "approval",
+	approvalId: call.approvalId,
+	approved,
+})
 
 async function holdReply(count: number, text: string, release: Promise<void>) {
-  const response = scriptedMessage(count, { text });
-  const events = await response.text();
-  const boundary = events.indexOf("event: content_block_stop");
-  expect(boundary).toBeGreaterThan(0);
-  let cancelled = false;
-  return new Response(new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const bytes = new TextEncoder();
-      controller.enqueue(bytes.encode(events.slice(0, boundary)));
-      await release;
-      if (cancelled) return;
-      controller.enqueue(bytes.encode(events.slice(boundary)));
-      controller.close();
-    },
-    cancel() { cancelled = true; },
-  }), { headers: response.headers });
+	const response = scriptedMessage(count, { text })
+	const events = await response.text()
+	const boundary = events.indexOf("event: content_block_stop")
+	expect(boundary).toBeGreaterThan(0)
+	let cancelled = false
+	return new Response(
+		new ReadableStream<Uint8Array>({
+			async start(controller) {
+				const bytes = new TextEncoder()
+				controller.enqueue(bytes.encode(events.slice(0, boundary)))
+				await release
+				if (cancelled) return
+				controller.enqueue(bytes.encode(events.slice(boundary)))
+				controller.close()
+			},
+			cancel() {
+				cancelled = true
+			},
+		}),
+		{ headers: response.headers },
+	)
 }
 
 it("streams text to live and reconnecting watchers and keeps only committed messages in the watch transcript", async () => {
-  const release = Promise.withResolvers<void>();
-  const text = "Partial reply.";
-  try {
-    await withHarness((_body, count) => holdReply(count, text, release.promise), async ({ request, restart, upstream }) => {
-      await request("watch-open/early");
-      expect(await request("submit/first", "Say something.")).toMatchObject({ accepted: true });
-      const observed = () => request("watch-events/early") as Promise<SessionEvent[]>;
-      await expect.poll(observed).toContainEqual({
-        type: "chunk", chunk: { type: "text-delta", id: "0", delta: text },
-      });
-      const late = await request("watch-open/late") as SessionWatch["state"];
-      expect(late.run?.operations).toEqual(["first"]);
-      expect(late.run?.partial).toEqual([
-        { type: "text-start", id: "0" }, { type: "text-delta", id: "0", delta: text },
-      ]);
-      expect(late.messages).toHaveLength(1);
-      release.resolve();
-      expect(await request("wait/first")).toMatchObject({ status: "done", text });
-      const closing = { type: "run-end", operations: ["first"] };
-      await expect.poll(observed).toContainEqual(closing);
-      await expect.poll(() => request("watch-events/late")).toContainEqual(closing);
-      const earlyEvents = await request("watch-close/early") as SessionEvent[];
-      const lateEvents = await request("watch-close/late") as SessionEvent[];
-      expect(earlyEvents.filter((event) =>
-        (event.type === "message" && event.message.role === "assistant") ||
-        (event.type === "operation" && event.status.status === "done"),
-      ).map(({ type }) => type)).toEqual(["message", "operation"]);
-      expect(earlyEvents.flatMap((event) => event.type === "chunk" ? [event.chunk] : [])).toEqual([
-        { type: "text-start", id: "0" }, { type: "text-delta", id: "0", delta: text }, { type: "text-end", id: "0" },
-      ]);
-      expect(lateEvents.flatMap((event) => event.type === "chunk" ? [event.chunk] : [])).toEqual([
-        { type: "text-end", id: "0" },
-      ]);
-      await restart();
-      const saved = await request("watch-open/restarted") as SessionWatch["state"];
-      expect(saved.run).toBeUndefined();
-      expect(saved.messages.filter(({ role }) => role === "assistant")).toEqual([
-        expect.objectContaining({ parts: [{ type: "text", text }] }),
-      ]);
-      await request("watch-close/restarted");
-      expect(upstream).toHaveLength(1);
-    });
-  } finally {
-    release.resolve();
-  }
-}, 30_000);
+	const release = Promise.withResolvers<void>()
+	const text = "Partial reply."
+	try {
+		await withHarness(
+			(_body, count) => holdReply(count, text, release.promise),
+			async ({ request, restart, upstream }) => {
+				await request("watch-open/early")
+				expect(await request("submit/first", "Say something.")).toMatchObject({ accepted: true })
+				const observed = () => request("watch-events/early") as Promise<SessionEvent[]>
+				await expect.poll(observed).toContainEqual({
+					type: "chunk",
+					chunk: { type: "text-delta", id: "0", delta: text },
+				})
+				const late = (await request("watch-open/late")) as SessionWatch["state"]
+				expect(late.run?.operations).toEqual(["first"])
+				expect(late.run?.partial).toEqual([
+					{ type: "text-start", id: "0" },
+					{ type: "text-delta", id: "0", delta: text },
+				])
+				expect(late.messages).toHaveLength(1)
+				release.resolve()
+				expect(await request("wait/first")).toMatchObject({ status: "done", text })
+				const closing = { type: "run-end", operations: ["first"] }
+				await expect.poll(observed).toContainEqual(closing)
+				await expect.poll(() => request("watch-events/late")).toContainEqual(closing)
+				const earlyEvents = (await request("watch-close/early")) as SessionEvent[]
+				const lateEvents = (await request("watch-close/late")) as SessionEvent[]
+				expect(
+					earlyEvents
+						.filter(
+							(event) =>
+								(event.type === "message" && event.message.role === "assistant") ||
+								(event.type === "operation" && event.status.status === "done"),
+						)
+						.map(({ type }) => type),
+				).toEqual(["message", "operation"])
+				expect(
+					earlyEvents.flatMap((event) => (event.type === "chunk" ? [event.chunk] : [])),
+				).toEqual([
+					{ type: "text-start", id: "0" },
+					{ type: "text-delta", id: "0", delta: text },
+					{ type: "text-end", id: "0" },
+				])
+				expect(
+					lateEvents.flatMap((event) => (event.type === "chunk" ? [event.chunk] : [])),
+				).toEqual([{ type: "text-end", id: "0" }])
+				await restart()
+				const saved = (await request("watch-open/restarted")) as SessionWatch["state"]
+				expect(saved.run).toBeUndefined()
+				expect(saved.messages.filter(({ role }) => role === "assistant")).toEqual([
+					expect.objectContaining({ parts: [{ type: "text", text }] }),
+				])
+				await request("watch-close/restarted")
+				expect(upstream).toHaveLength(1)
+			},
+		)
+	} finally {
+		release.resolve()
+	}
+}, 30_000)
 
 it("closes an interrupted watch part without publishing it or re-sending the model request", async () => {
-  const release = Promise.withResolvers<void>();
-  const text = "Unfinished thought.";
-  try {
-    await withHarness((_body, count) => count === 1
-      ? holdReply(count, text, release.promise)
-      : { text: "New reply." }, async ({ request, restart, upstream }) => {
-      await request("watch-open/live");
-      await request("submit/first", "Start a reply.");
-      const events = () => request("watch-events/live") as Promise<SessionEvent[]>;
-      await expect.poll(events).toContainEqual({
-        type: "chunk", chunk: { type: "text-delta", id: "0", delta: text },
-      });
-      expect(await request("abort/first")).toBe(true);
-      release.resolve();
-      expect(await request("wait/first")).toMatchObject({ status: "unanswered", reason: "interrupted" });
-      const detached = await request("watch-open/detached") as SessionWatch["state"];
-      expect(detached.run).toBeUndefined();
-      await request("watch-close/detached");
-      await expect.poll(events).toContainEqual({ type: "run-end", operations: ["first"] });
-      const observed = await request("watch-close/live") as SessionEvent[];
-      expect(observed.filter((event) =>
-        (event.type === "chunk" && event.chunk.type === "text-end") ||
-        (event.type === "operation" && event.status.status === "unanswered"),
-      ).map(({ type }) => type)).toEqual(["chunk", "operation"]);
-      expect(observed.some((event) => event.type === "message" && event.message.role === "assistant")).toBe(false);
-      await restart();
-      expect(await request("submit/first", "Duplicate.")).toMatchObject({ accepted: false });
-      expect(await request("transcript")).not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ role: "assistant" }),
-      ]));
-      await request("submit/next", "A new question.");
-      expect(await request("wait/next")).toMatchObject({ status: "done", text: "New reply." });
-      expect(upstream).toHaveLength(2);
-      expect(upstream[1]).not.toContain(text);
-    });
-  } finally {
-    release.resolve();
-  }
-}, 30_000);
+	const release = Promise.withResolvers<void>()
+	const text = "Unfinished thought."
+	try {
+		await withHarness(
+			(_body, count) =>
+				count === 1 ? holdReply(count, text, release.promise) : { text: "New reply." },
+			async ({ request, restart, upstream }) => {
+				await request("watch-open/live")
+				await request("submit/first", "Start a reply.")
+				const events = () => request("watch-events/live") as Promise<SessionEvent[]>
+				await expect.poll(events).toContainEqual({
+					type: "chunk",
+					chunk: { type: "text-delta", id: "0", delta: text },
+				})
+				expect(await request("abort/first")).toBe(true)
+				release.resolve()
+				expect(await request("wait/first")).toMatchObject({
+					status: "unanswered",
+					reason: "interrupted",
+				})
+				const detached = (await request("watch-open/detached")) as SessionWatch["state"]
+				expect(detached.run).toBeUndefined()
+				await request("watch-close/detached")
+				await expect.poll(events).toContainEqual({ type: "run-end", operations: ["first"] })
+				const observed = (await request("watch-close/live")) as SessionEvent[]
+				expect(
+					observed
+						.filter(
+							(event) =>
+								(event.type === "chunk" && event.chunk.type === "text-end") ||
+								(event.type === "operation" && event.status.status === "unanswered"),
+						)
+						.map(({ type }) => type),
+				).toEqual(["chunk", "operation"])
+				expect(
+					observed.some((event) => event.type === "message" && event.message.role === "assistant"),
+				).toBe(false)
+				await restart()
+				expect(await request("submit/first", "Duplicate.")).toMatchObject({ accepted: false })
+				expect(await request("transcript")).not.toEqual(
+					expect.arrayContaining([expect.objectContaining({ role: "assistant" })]),
+				)
+				await request("submit/next", "A new question.")
+				expect(await request("wait/next")).toMatchObject({ status: "done", text: "New reply." })
+				expect(upstream).toHaveLength(2)
+				expect(upstream[1]).not.toContain(text)
+			},
+		)
+	} finally {
+		release.resolve()
+	}
+}, 30_000)
 
 it("closes a stalled watcher and lets it reconnect from the committed transcript", async () => {
-  const replies = 700;
-  await withHarness(async (_body, count) => {
-    const response = scriptedMessage(count, { text: "x" });
-    const events = await response.text();
-    const delta = events.split("\n\n").find((frame) => frame.startsWith("event: content_block_delta"));
-    expect(delta).toBeDefined();
-    return new Response(events.replace(delta!, () => Array(replies).fill(delta).join("\n\n")), {
-      headers: response.headers,
-    });
-  }, async ({ request, upstream }) => {
-    await request("watch-open/stalled", {});
-    await request("submit/first", "Start a reply.");
-    expect(await request("wait/first")).toMatchObject({ status: "done", text: "x".repeat(replies) });
-    expect(await request("watch-closed/stalled")).toBe(true);
-    const state = await request("watch-open/fresh") as SessionWatch["state"];
-    expect(state.run).toBeUndefined();
-    expect(state.messages.filter(({ role }) => role === "assistant")).toEqual([
-      expect.objectContaining({ parts: [{ type: "text", text: "x".repeat(replies) }] }),
-    ]);
-    await request("watch-close/fresh");
-    expect(upstream).toHaveLength(1);
-  });
-});
+	const replies = 700
+	await withHarness(
+		async (_body, count) => {
+			const response = scriptedMessage(count, { text: "x" })
+			const events = await response.text()
+			const delta = events
+				.split("\n\n")
+				.find((frame) => frame.startsWith("event: content_block_delta"))
+			expect(delta).toBeDefined()
+			return new Response(
+				events.replace(delta!, () => Array(replies).fill(delta).join("\n\n")),
+				{
+					headers: response.headers,
+				},
+			)
+		},
+		async ({ request, upstream }) => {
+			await request("watch-open/stalled", {})
+			await request("submit/first", "Start a reply.")
+			expect(await request("wait/first")).toMatchObject({
+				status: "done",
+				text: "x".repeat(replies),
+			})
+			expect(await request("watch-closed/stalled")).toBe(true)
+			const state = (await request("watch-open/fresh")) as SessionWatch["state"]
+			expect(state.run).toBeUndefined()
+			expect(state.messages.filter(({ role }) => role === "assistant")).toEqual([
+				expect.objectContaining({ parts: [{ type: "text", text: "x".repeat(replies) }] }),
+			])
+			await request("watch-close/fresh")
+			expect(upstream).toHaveLength(1)
+		},
+	)
+})
 
 it("resumes a saved approval before a queued follow-up without re-sending the prompt", async () => {
-  await withHarness((_request, index) => {
-    if (index === 1) return { tool: "refund" };
-    return { text: index === 2 ? "Refund settled." : "Follow-up settled." };
-  }, async ({ request, restart, upstream }) => {
-    expect(await request("submit/first", "Please refund.")).toMatchObject({ accepted: true });
-    const paused = await request("wait/first");
-    expect(paused).toMatchObject({
-      status: "unanswered", reason: "awaiting_approval",
-      approvals: [{ toolName: "refund" }], usage: { input_tokens: 19, output_tokens: 7 },
-    });
-    expect(await request("submit/first", "Duplicate.")).toMatchObject({ accepted: false });
-    expect(await request("submit/follow-up", "Check again.")).toMatchObject({ accepted: true });
-    expect(await request("stats")).toMatchObject({ pending: [{ operationId: "follow-up", status: "queued" }] });
-    expect(upstream).toHaveLength(1);
-    await restart();
-    const [call] = await request("approvals") as Approval[];
-    expect(call).toMatchObject({ toolName: "refund" });
-    await request("submit/yes", approval(call!));
-    expect(await request("wait/yes")).toMatchObject({
-      status: "done", text: "Refund settled.", usage: { input_tokens: 38, output_tokens: 14 },
-    });
-    expect(await request("wait/follow-up")).toMatchObject({ status: "done", text: "Follow-up settled." });
-    expect(upstream).toHaveLength(3);
-    expect(upstream[1]).toContain("refund was executed.");
-    expect(await request("transcript")).toContainEqual({
-      id: `approval:${call!.approvalId}`,
-      role: "assistant",
-      parts: [{
-        type: "tool", toolCallId: "toolu_confirmation", toolName: "refund", input: {},
-        state: "approval-responded", approval: { id: call!.approvalId, approved: true },
-      }],
-    });
-    await expect.poll(() => request("stats")).toMatchObject({ pending: [], alarm: null, refunds: 1, reviews: 0 });
-  });
-}, 30_000);
+	await withHarness(
+		(_request, index) => {
+			if (index === 1) return { tool: "refund" }
+			return { text: index === 2 ? "Refund settled." : "Follow-up settled." }
+		},
+		async ({ request, restart, upstream }) => {
+			expect(await request("submit/first", "Please refund.")).toMatchObject({ accepted: true })
+			const paused = await request("wait/first")
+			expect(paused).toMatchObject({
+				status: "unanswered",
+				reason: "awaiting_approval",
+				approvals: [{ toolName: "refund" }],
+				usage: { input_tokens: 19, output_tokens: 7 },
+			})
+			expect(await request("submit/first", "Duplicate.")).toMatchObject({ accepted: false })
+			expect(await request("submit/follow-up", "Check again.")).toMatchObject({ accepted: true })
+			expect(await request("stats")).toMatchObject({
+				pending: [{ operationId: "follow-up", status: "queued" }],
+			})
+			expect(upstream).toHaveLength(1)
+			await restart()
+			const [call] = (await request("approvals")) as Approval[]
+			expect(call).toMatchObject({ toolName: "refund" })
+			await request("submit/yes", approval(call!))
+			expect(await request("wait/yes")).toMatchObject({
+				status: "done",
+				text: "Refund settled.",
+				usage: { input_tokens: 38, output_tokens: 14 },
+			})
+			expect(await request("wait/follow-up")).toMatchObject({
+				status: "done",
+				text: "Follow-up settled.",
+			})
+			expect(upstream).toHaveLength(3)
+			expect(upstream[1]).toContain("refund was executed.")
+			expect(await request("transcript")).toContainEqual({
+				id: `approval:${call!.approvalId}`,
+				role: "assistant",
+				parts: [
+					{
+						type: "tool",
+						toolCallId: "toolu_confirmation",
+						toolName: "refund",
+						input: {},
+						state: "approval-responded",
+						approval: { id: call!.approvalId, approved: true },
+					},
+				],
+			})
+			await expect
+				.poll(() => request("stats"))
+				.toMatchObject({ pending: [], alarm: null, refunds: 1, reviews: 0 })
+		},
+	)
+}, 30_000)
 
 it("preserves saved transcript messages when caller and generated IDs collide", async () => {
-  await withHarness((_request, index) => ({ text: `Provider reply ${index}.` }), async ({ request, restart, upstream }) => {
-    await request("submit/first", "First prompt.");
-    expect(await request("wait/first")).toMatchObject({ status: "done", text: "Provider reply 1." });
-    const savedReply = { id: "reply:0:first", role: "assistant", parts: [{ type: "text", text: "Provider reply 1." }] };
-    await expect(request("submit/conflict", {
-      messageId: savedReply.id, parts: [{ type: "text", text: "Must not overwrite the saved reply." }],
-    })).rejects.toThrow();
-    await expect(request(`submit/${savedReply.id}`, "Must not overwrite by operation ID either.")).rejects.toThrow();
-    expect(upstream).toHaveLength(1);
-    expect(await request("transcript")).toContainEqual(savedReply);
+	await withHarness(
+		(_request, index) => ({ text: `Provider reply ${index}.` }),
+		async ({ request, restart, upstream }) => {
+			await request("submit/first", "First prompt.")
+			expect(await request("wait/first")).toMatchObject({
+				status: "done",
+				text: "Provider reply 1.",
+			})
+			const savedReply = {
+				id: "reply:0:first",
+				role: "assistant",
+				parts: [{ type: "text", text: "Provider reply 1." }],
+			}
+			await expect(
+				request("submit/conflict", {
+					messageId: savedReply.id,
+					parts: [{ type: "text", text: "Must not overwrite the saved reply." }],
+				}),
+			).rejects.toThrow()
+			await expect(
+				request(`submit/${savedReply.id}`, "Must not overwrite by operation ID either."),
+			).rejects.toThrow()
+			expect(upstream).toHaveLength(1)
+			expect(await request("transcript")).toContainEqual(savedReply)
 
-    const reservedByUser = { id: "reply:0:future", role: "user", parts: [{ type: "text", text: "A caller owns this ID." }] };
-    expect(await request("submit/owner", {
-      messageId: reservedByUser.id, parts: reservedByUser.parts,
-    })).toMatchObject({ accepted: true });
-    await request("wait/owner");
-    await restart();
-    expect(await request("submit/future", "Append a reply without changing past IDs.")).toMatchObject({ accepted: true });
-    expect(await request("wait/future")).toMatchObject({ status: "done", text: "Provider reply 3." });
-    const messages = await request("transcript") as SessionWatch["state"]["messages"];
-    expect(messages).toContainEqual(savedReply);
-    expect(messages).toContainEqual(reservedByUser);
-    expect(messages.at(-1)).toMatchObject({ role: "assistant", parts: [{ type: "text", text: "Provider reply 3." }] });
-    expect(messages.at(-1)?.id).not.toBe(reservedByUser.id);
-    expect(upstream).toHaveLength(3);
-  });
-}, 30_000);
+			const reservedByUser = {
+				id: "reply:0:future",
+				role: "user",
+				parts: [{ type: "text", text: "A caller owns this ID." }],
+			}
+			expect(
+				await request("submit/owner", {
+					messageId: reservedByUser.id,
+					parts: reservedByUser.parts,
+				}),
+			).toMatchObject({ accepted: true })
+			await request("wait/owner")
+			await restart()
+			expect(
+				await request("submit/future", "Append a reply without changing past IDs."),
+			).toMatchObject({ accepted: true })
+			expect(await request("wait/future")).toMatchObject({
+				status: "done",
+				text: "Provider reply 3.",
+			})
+			const messages = (await request("transcript")) as SessionWatch["state"]["messages"]
+			expect(messages).toContainEqual(savedReply)
+			expect(messages).toContainEqual(reservedByUser)
+			expect(messages.at(-1)).toMatchObject({
+				role: "assistant",
+				parts: [{ type: "text", text: "Provider reply 3." }],
+			})
+			expect(messages.at(-1)?.id).not.toBe(reservedByUser.id)
+			expect(upstream).toHaveLength(3)
+		},
+	)
+}, 30_000)
 
 it("deduplicates an accepted operation after result pruning", async () => {
-  await withHarness(() => ({ text: "Answered." }), async ({ request, upstream }) => {
-    await request("submit/first", "The first prompt.");
-    expect(await request("wait/first")).toMatchObject({ status: "done" });
-    await request("seed-retention");
-    await request("submit/new", "Advance retention.");
-    expect(await request("wait/new")).toMatchObject({ status: "done" });
-    expect(await request("wait/first")).toMatchObject({ status: "unanswered", reason: "not_found" });
-    expect(await request("submit/first", "The first prompt.")).toMatchObject({ accepted: false });
-    expect(upstream).toHaveLength(2);
-  });
-}, 30_000);
+	await withHarness(
+		() => ({ text: "Answered." }),
+		async ({ request, upstream }) => {
+			await request("submit/first", "The first prompt.")
+			expect(await request("wait/first")).toMatchObject({ status: "done" })
+			await request("seed-retention")
+			await request("submit/new", "Advance retention.")
+			expect(await request("wait/new")).toMatchObject({ status: "done" })
+			expect(await request("wait/first")).toMatchObject({
+				status: "unanswered",
+				reason: "not_found",
+			})
+			expect(await request("submit/first", "The first prompt.")).toMatchObject({ accepted: false })
+			expect(upstream).toHaveLength(2)
+		},
+	)
+}, 30_000)
 
 it("requires separate approval when the provider reuses a tool call ID", async () => {
-  await withHarness((_request, index) => index < 3 ? { tool: "refund" } : { text: "Both resolved." },
-    async ({ request, upstream }) => {
-      await request("submit/first", "Resolve both calls separately.");
-      await request("wait/first");
-      const [first] = await request("approvals") as Approval[];
-      await request("submit/yes", approval(first!));
-      await request("wait/yes");
-      const [second] = await request("approvals") as Approval[];
-      expect(second?.approvalId).not.toBe(first?.approvalId);
-      expect(await request("stats")).toMatchObject({ refunds: 1 });
-      await request("submit/stale", approval(first!));
-      expect(await request("wait/stale")).toMatchObject({ status: "unanswered", reason: "no_pending_approval" });
-      expect(upstream).toHaveLength(2);
-      await request("submit/last", approval(second!, false));
-      expect(await request("wait/last")).toMatchObject({ status: "done", text: "Both resolved." });
-      expect(await request("stats")).toMatchObject({ refunds: 1 });
-      expect(upstream).toHaveLength(3);
-    });
-}, 30_000);
+	await withHarness(
+		(_request, index) => (index < 3 ? { tool: "refund" } : { text: "Both resolved." }),
+		async ({ request, upstream }) => {
+			await request("submit/first", "Resolve both calls separately.")
+			await request("wait/first")
+			const [first] = (await request("approvals")) as Approval[]
+			await request("submit/yes", approval(first!))
+			await request("wait/yes")
+			const [second] = (await request("approvals")) as Approval[]
+			expect(second?.approvalId).not.toBe(first?.approvalId)
+			expect(await request("stats")).toMatchObject({ refunds: 1 })
+			await request("submit/stale", approval(first!))
+			expect(await request("wait/stale")).toMatchObject({
+				status: "unanswered",
+				reason: "no_pending_approval",
+			})
+			expect(upstream).toHaveLength(2)
+			await request("submit/last", approval(second!, false))
+			expect(await request("wait/last")).toMatchObject({ status: "done", text: "Both resolved." })
+			expect(await request("stats")).toMatchObject({ refunds: 1 })
+			expect(upstream).toHaveLength(3)
+		},
+	)
+}, 30_000)
 
 it("aborts a held operation and its queued follow-up before either can dispatch again", async () => {
-  const sent = Promise.withResolvers<void>();
-  const blocked = Promise.withResolvers<void>();
-  await withHarness(async (_request, count) => {
-    if (count === 1) {
-      sent.resolve();
-      await blocked.promise;
-    }
-    return { text: "New prompt settled." };
-  }, async ({ request, upstream }) => {
-    await request("submit/first", "Hold one request.");
-    await sent.promise;
-    await request("submit/pending", "This prompt must be withdrawn.");
-    try {
-      expect(await request("abort/unknown")).toBe(false);
-      const stopping = request("abort");
-      expect(await request("wait/pending")).toMatchObject({ status: "unanswered", reason: "aborted" });
-      blocked.resolve();
-      expect(await stopping).toBe(true);
-      expect(await request("wait/first")).toMatchObject({ status: "unanswered", reason: "interrupted", cause: "aborted" });
-      expect(upstream).toHaveLength(1);
-      await request("submit/new", "Start a clean turn.");
-      expect(await request("wait/new")).toMatchObject({ status: "done", text: "New prompt settled." });
-      expect(upstream).toHaveLength(2);
-      expect(upstream[1]).not.toContain("This prompt must be withdrawn.");
-    } finally {
-      blocked.resolve();
-    }
-  });
-}, 30_000);
+	const sent = Promise.withResolvers<void>()
+	const blocked = Promise.withResolvers<void>()
+	await withHarness(
+		async (_request, count) => {
+			if (count === 1) {
+				sent.resolve()
+				await blocked.promise
+			}
+			return { text: "New prompt settled." }
+		},
+		async ({ request, upstream }) => {
+			await request("submit/first", "Hold one request.")
+			await sent.promise
+			await request("submit/pending", "This prompt must be withdrawn.")
+			try {
+				expect(await request("abort/unknown")).toBe(false)
+				const stopping = request("abort")
+				expect(await request("wait/pending")).toMatchObject({
+					status: "unanswered",
+					reason: "aborted",
+				})
+				blocked.resolve()
+				expect(await stopping).toBe(true)
+				expect(await request("wait/first")).toMatchObject({
+					status: "unanswered",
+					reason: "interrupted",
+					cause: "aborted",
+				})
+				expect(upstream).toHaveLength(1)
+				await request("submit/new", "Start a clean turn.")
+				expect(await request("wait/new")).toMatchObject({
+					status: "done",
+					text: "New prompt settled.",
+				})
+				expect(upstream).toHaveLength(2)
+				expect(upstream[1]).not.toContain("This prompt must be withdrawn.")
+			} finally {
+				blocked.resolve()
+			}
+		},
+	)
+}, 30_000)
 
 it("interrupts a started model request once and advances the queued prompt after Workerd stops", async () => {
-  const sent = Promise.withResolvers<void>();
-  const blocked = Promise.withResolvers<void>();
-  await withHarness(async (_request, count) => {
-    if (count === 1) {
-      sent.resolve();
-      await blocked.promise;
-    }
-    return { text: count === 1 ? "Discarded after eviction." : "Follow-up finished." };
-  }, async ({ request, restart, upstream }) => {
-    await request("submit/first", "Hold this model request open.");
-    await sent.promise;
-    await request("submit/follow-up", "Continue after the stopped turn.");
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 31_000));
-      expect(upstream).toHaveLength(1);
-      expect(await request("stats")).toMatchObject({
-        pending: [{ operationId: "first", status: "placed" }, { operationId: "follow-up", status: "queued" }],
-      });
-      const started = Date.now();
-      await expect(request("crash")).rejects.toThrow();
-      blocked.resolve();
-      await restart();
-      expect(await request("wait/first")).toMatchObject({
-        status: "unanswered", reason: "interrupted", cause: "restarted",
-      });
-      const recoveryMs = Date.now() - started;
-      expect(recoveryMs).toBeLessThanOrEqual(60_000);
-      console.info(`DeepSeek Lifecycle recovered the stopped request in ${recoveryMs} ms.`);
-      expect(await request("wait/follow-up")).toMatchObject({ status: "done", text: "Follow-up finished." });
-      expect(upstream).toHaveLength(2);
-      expect(upstream[1]).toContain("Continue after the stopped turn.");
-      expect(upstream[1]).not.toContain("Hold this model request open.");
-    } finally {
-      blocked.resolve();
-    }
-  });
-}, 100_000);
+	const sent = Promise.withResolvers<void>()
+	const blocked = Promise.withResolvers<void>()
+	await withHarness(
+		async (_request, count) => {
+			if (count === 1) {
+				sent.resolve()
+				await blocked.promise
+			}
+			return { text: count === 1 ? "Discarded after eviction." : "Follow-up finished." }
+		},
+		async ({ request, restart, upstream }) => {
+			await request("submit/first", "Hold this model request open.")
+			await sent.promise
+			await request("submit/follow-up", "Continue after the stopped turn.")
+			try {
+				await new Promise((resolve) => setTimeout(resolve, 31_000))
+				expect(upstream).toHaveLength(1)
+				expect(await request("stats")).toMatchObject({
+					pending: [
+						{ operationId: "first", status: "placed" },
+						{ operationId: "follow-up", status: "queued" },
+					],
+				})
+				const started = Date.now()
+				await expect(request("crash")).rejects.toThrow()
+				blocked.resolve()
+				await restart()
+				expect(await request("wait/first")).toMatchObject({
+					status: "unanswered",
+					reason: "interrupted",
+					cause: "restarted",
+				})
+				const recoveryMs = Date.now() - started
+				expect(recoveryMs).toBeLessThanOrEqual(60_000)
+				console.info(`DeepSeek Lifecycle recovered the stopped request in ${recoveryMs} ms.`)
+				expect(await request("wait/follow-up")).toMatchObject({
+					status: "done",
+					text: "Follow-up finished.",
+				})
+				expect(upstream).toHaveLength(2)
+				expect(upstream[1]).toContain("Continue after the stopped turn.")
+				expect(upstream[1]).not.toContain("Hold this model request open.")
+			} finally {
+				blocked.resolve()
+			}
+		},
+	)
+}, 100_000)
 
-it.each([false, true])("honors the admitted tool replay policy across restart (safe: %s)", async (safe) => {
-  await withHarness((_request, index) => index === 1
-    ? { tool: "refund" }
-    : { text: "The tool result was uncertain." }, async ({ request, restart, upstream }) => {
-    await request("submit/first", "Please refund.");
-    await request("wait/first");
-    const [call] = await request("approvals") as Approval[];
-    await request("submit/yes", approval(call!));
-    await expect.poll(() => request("stats").catch(() => undefined), { timeout: 8_000 }).toMatchObject({ refunds: 1 });
-    await restart({ REPLAY_SAFE: true });
-    expect(await request("wait/yes")).toMatchObject({ status: "done", text: "The tool result was uncertain." });
-    expect(await request("stats")).toMatchObject({ refunds: safe ? 2 : 1 });
-    expect(upstream).toHaveLength(2);
-    expect(upstream[1]).toContain(safe ? "refund was executed." : "The tool was interrupted and may have run.");
-  }, { CRASH_TOOL: "refund", REPLAY_SAFE: safe });
-}, 70_000);
+it.each([false, true])(
+	"honors the admitted tool replay policy across restart (safe: %s)",
+	async (safe) => {
+		await withHarness(
+			(_request, index) =>
+				index === 1 ? { tool: "refund" } : { text: "The tool result was uncertain." },
+			async ({ request, restart, upstream }) => {
+				await request("submit/first", "Please refund.")
+				await request("wait/first")
+				const [call] = (await request("approvals")) as Approval[]
+				await request("submit/yes", approval(call!))
+				await expect
+					.poll(() => request("stats").catch(() => undefined), { timeout: 8_000 })
+					.toMatchObject({ refunds: 1 })
+				await restart({ REPLAY_SAFE: true })
+				expect(await request("wait/yes")).toMatchObject({
+					status: "done",
+					text: "The tool result was uncertain.",
+				})
+				expect(await request("stats")).toMatchObject({ refunds: safe ? 2 : 1 })
+				expect(upstream).toHaveLength(2)
+				expect(upstream[1]).toContain(
+					safe ? "refund was executed." : "The tool was interrupted and may have run.",
+				)
+			},
+			{ CRASH_TOOL: "refund", REPLAY_SAFE: safe },
+		)
+	},
+	70_000,
+)
 
 it("settles an unset provider key without dispatch", async () => {
-  await withHarness(() => {
-    throw new Error("An unconfigured harness must not contact the provider.");
-  }, async ({ request, upstream }) => {
-    await request("submit/no-key", "Private prompt.");
-    expect(await request("wait/no-key")).toMatchObject({ status: "unanswered", reason: "no_credentials" });
-    expect(upstream).toHaveLength(0);
-  }, { MISSING_KEY: true });
-}, 30_000);
+	await withHarness(
+		() => {
+			throw new Error("An unconfigured harness must not contact the provider.")
+		},
+		async ({ request, upstream }) => {
+			await request("submit/no-key", "Private prompt.")
+			expect(await request("wait/no-key")).toMatchObject({
+				status: "unanswered",
+				reason: "no_credentials",
+			})
+			expect(upstream).toHaveLength(0)
+		},
+		{ MISSING_KEY: true },
+	)
+}, 30_000)
 
 it("withdraws a saved approval if its provider credential is gone", async () => {
-  await withHarness((_request, index) => index === 1 ? { tool: "refund" } : { text: "Other turn." },
-    async ({ request, restart, upstream }) => {
-      await request("submit/first", "Please refund the first order.");
-      await request("wait/first");
-      const [call] = await request("approvals") as Approval[];
-      await restart({ MISSING_KEY: true });
-      await request("submit/yes", approval(call!));
-      expect(await request("wait/yes")).toMatchObject({ status: "unanswered", reason: "no_credentials" });
-      expect(await request("approvals")).toEqual([]);
-      expect(await request("stats")).toMatchObject({ refunds: 0 });
-      expect(upstream).toHaveLength(1);
-      await restart();
-      await request("submit/next", "An unrelated question.");
-      expect(await request("wait/next")).toMatchObject({ status: "done", text: "Other turn." });
-      expect(upstream).toHaveLength(2);
-      expect(upstream[1]).not.toContain("Please refund the first order.");
-      expect(upstream[1]).not.toContain("toolu_confirmation");
-    });
-}, 30_000);
+	await withHarness(
+		(_request, index) => (index === 1 ? { tool: "refund" } : { text: "Other turn." }),
+		async ({ request, restart, upstream }) => {
+			await request("submit/first", "Please refund the first order.")
+			await request("wait/first")
+			const [call] = (await request("approvals")) as Approval[]
+			await restart({ MISSING_KEY: true })
+			await request("submit/yes", approval(call!))
+			expect(await request("wait/yes")).toMatchObject({
+				status: "unanswered",
+				reason: "no_credentials",
+			})
+			expect(await request("approvals")).toEqual([])
+			expect(await request("stats")).toMatchObject({ refunds: 0 })
+			expect(upstream).toHaveLength(1)
+			await restart()
+			await request("submit/next", "An unrelated question.")
+			expect(await request("wait/next")).toMatchObject({ status: "done", text: "Other turn." })
+			expect(upstream).toHaveLength(2)
+			expect(upstream[1]).not.toContain("Please refund the first order.")
+			expect(upstream[1]).not.toContain("toolu_confirmation")
+		},
+	)
+}, 30_000)
 
 it("does not send another provider's credential when a saved turn resumes", async () => {
-  await withHarness((_request, index) => index === 1 ? { tool: "refund" } : { text: "Other turn." },
-    async ({ request, restart, upstream }) => {
-      await request("submit/first", "Refund through OpenRouter.");
-      await request("wait/first");
-      const [call] = await request("approvals") as Approval[];
-      await restart({ PROVIDER: "deepseek" });
-      await request("submit/yes", approval(call!));
-      expect(await request("wait/yes")).toMatchObject({ status: "unanswered", reason: "no_credentials" });
-      expect(upstream).toHaveLength(1);
-      expect(await request("stats")).toMatchObject({ refunds: 0 });
-      await request("submit/reset-needed", "Try the new provider in the previous session.");
-      expect(await request("wait/reset-needed")).toMatchObject({ status: "unanswered", reason: "reset_required" });
-      expect(upstream).toHaveLength(1);
-      await request("reset", "Start on the new provider.");
-      await request("submit/next", "An unrelated DeepSeek question.");
-      expect(await request("wait/next")).toMatchObject({ status: "done", text: "Other turn." });
-      expect(upstream).toHaveLength(2);
-      expect(upstream[1]).not.toContain("Refund through OpenRouter.");
-    }, { PROVIDER: "openrouter" });
-}, 30_000);
+	await withHarness(
+		(_request, index) => (index === 1 ? { tool: "refund" } : { text: "Other turn." }),
+		async ({ request, restart, upstream }) => {
+			await request("submit/first", "Refund through OpenRouter.")
+			await request("wait/first")
+			const [call] = (await request("approvals")) as Approval[]
+			await restart({ PROVIDER: "deepseek" })
+			await request("submit/yes", approval(call!))
+			expect(await request("wait/yes")).toMatchObject({
+				status: "unanswered",
+				reason: "no_credentials",
+			})
+			expect(upstream).toHaveLength(1)
+			expect(await request("stats")).toMatchObject({ refunds: 0 })
+			await request("submit/reset-needed", "Try the new provider in the previous session.")
+			expect(await request("wait/reset-needed")).toMatchObject({
+				status: "unanswered",
+				reason: "reset_required",
+			})
+			expect(upstream).toHaveLength(1)
+			await request("reset", "Start on the new provider.")
+			await request("submit/next", "An unrelated DeepSeek question.")
+			expect(await request("wait/next")).toMatchObject({ status: "done", text: "Other turn." })
+			expect(upstream).toHaveLength(2)
+			expect(upstream[1]).not.toContain("Refund through OpenRouter.")
+		},
+		{ PROVIDER: "openrouter" },
+	)
+}, 30_000)
 
 it("rejects busy input, cancels parked requests, and carries a reset handoff", async () => {
-  await withHarness((_request, index) => index === 1
-    ? { tool: "refund" }
-    : { text: "New context." }, async ({ request, upstream }) => {
-    await request("submit/first", "Please refund.");
-    await request("wait/first");
-    await expect(request("submit/blocked", "This must wait.")).rejects.toThrow();
-    expect(upstream).toHaveLength(1);
-    expect(await request("abort/first")).toBe(true);
-    expect(await request("wait/first")).toMatchObject({
-      status: "unanswered", reason: "interrupted", cause: "cancelled",
-    });
-    expect(await request("approvals")).toEqual([]);
-    expect(await request("reset", "A handoff for the next request.")).toBe(true);
-    expect(await request("submit/follow-up", "What next?")).toMatchObject({ accepted: true });
-    expect(await request("wait/follow-up")).toMatchObject({ status: "done", text: "New context." });
-    expect(upstream).toHaveLength(2);
-    expect(upstream[1]).toContain("A handoff for the next request.");
-    expect(upstream[1]).not.toContain("Please refund.");
-  }, { BUSY: "reject" });
-}, 30_000);
+	await withHarness(
+		(_request, index) => (index === 1 ? { tool: "refund" } : { text: "New context." }),
+		async ({ request, upstream }) => {
+			await request("submit/first", "Please refund.")
+			await request("wait/first")
+			await expect(request("submit/blocked", "This must wait.")).rejects.toThrow()
+			expect(upstream).toHaveLength(1)
+			expect(await request("abort/first")).toBe(true)
+			expect(await request("wait/first")).toMatchObject({
+				status: "unanswered",
+				reason: "interrupted",
+				cause: "cancelled",
+			})
+			expect(await request("approvals")).toEqual([])
+			expect(await request("reset", "A handoff for the next request.")).toBe(true)
+			expect(await request("submit/follow-up", "What next?")).toMatchObject({ accepted: true })
+			expect(await request("wait/follow-up")).toMatchObject({
+				status: "done",
+				text: "New context.",
+			})
+			expect(upstream).toHaveLength(2)
+			expect(upstream[1]).toContain("A handoff for the next request.")
+			expect(upstream[1]).not.toContain("Please refund.")
+		},
+		{ BUSY: "reject" },
+	)
+}, 30_000)
 
 it("keeps two approvals distinct and does not run the denied tool", async () => {
-  await withHarness((_request, index) => index === 1 ? {
-    tools: [{ id: "toolu_refund", name: "refund" }, { id: "toolu_review", name: "review" }],
-  } : { text: "Decisions applied." }, async ({ request, upstream }) => {
-    await request("submit/first", "Ask for both tools.");
-    await request("wait/first");
-    const [refund, review] = await request("approvals") as Approval[];
-    expect(refund).toMatchObject({ toolName: "refund" });
-    expect(review).toMatchObject({ toolName: "review" });
-    expect(await request("stats")).toMatchObject({ refunds: 0, reviews: 0 });
-    await request("submit/deny", approval(refund!, false));
-    expect(await request("wait/deny")).toMatchObject({
-      status: "unanswered", reason: "awaiting_approval", approvals: [review],
-    });
-    expect(upstream).toHaveLength(1);
-    await request("submit/yes", approval(review!));
-    expect(await request("wait/yes")).toMatchObject({ status: "done", text: "Decisions applied." });
-    await request("submit/stale", approval(refund!));
-    expect(await request("wait/stale")).toMatchObject({ status: "unanswered", reason: "no_pending_approval" });
-    expect(await request("stats")).toMatchObject({ refunds: 0, reviews: 1 });
-    expect(upstream).toHaveLength(2);
-    expect(upstream[1]).toContain("The user denied this call.");
-    expect(upstream[1]).toContain("review was executed.");
-  }, { PARALLEL_TOOL_CASE: "approval" });
-}, 30_000);
+	await withHarness(
+		(_request, index) =>
+			index === 1
+				? {
+						tools: [
+							{ id: "toolu_refund", name: "refund" },
+							{ id: "toolu_review", name: "review" },
+						],
+					}
+				: { text: "Decisions applied." },
+		async ({ request, upstream }) => {
+			await request("submit/first", "Ask for both tools.")
+			await request("wait/first")
+			const [refund, review] = (await request("approvals")) as Approval[]
+			expect(refund).toMatchObject({ toolName: "refund" })
+			expect(review).toMatchObject({ toolName: "review" })
+			expect(await request("stats")).toMatchObject({ refunds: 0, reviews: 0 })
+			await request("submit/deny", approval(refund!, false))
+			expect(await request("wait/deny")).toMatchObject({
+				status: "unanswered",
+				reason: "awaiting_approval",
+				approvals: [review],
+			})
+			expect(upstream).toHaveLength(1)
+			await request("submit/yes", approval(review!))
+			expect(await request("wait/yes")).toMatchObject({
+				status: "done",
+				text: "Decisions applied.",
+			})
+			await request("submit/stale", approval(refund!))
+			expect(await request("wait/stale")).toMatchObject({
+				status: "unanswered",
+				reason: "no_pending_approval",
+			})
+			expect(await request("stats")).toMatchObject({ refunds: 0, reviews: 1 })
+			expect(upstream).toHaveLength(2)
+			expect(upstream[1]).toContain("The user denied this call.")
+			expect(upstream[1]).toContain("review was executed.")
+		},
+		{ PARALLEL_TOOL_CASE: "approval" },
+	)
+}, 30_000)
 
 it("never reissues a model request or either tool when overlapping calls are interrupted", async () => {
-  await withHarness((_request, index) => index === 1 ? {
-    tools: [{ id: "toolu_refund", name: "refund" }, { id: "toolu_review", name: "review" }],
-  } : { text: "Follow-up after eviction." }, async ({ request, restart, upstream }) => {
-    await request("submit/first", "Start both fixture reads.");
-    await expect.poll(() => request("stats"), { timeout: 8_000 }).toMatchObject({ refunds: 1, reviews: 1 });
-    expect(upstream).toHaveLength(1);
-    await expect(request("crash")).rejects.toThrow();
-    await restart({ PARALLEL_TOOL_CASE: "crash" });
-    expect(await request("wait/first")).toMatchObject({
-      status: "unanswered", reason: "interrupted", cause: "restarted",
-    });
-    expect(await request("stats")).toMatchObject({ refunds: 1, reviews: 1 });
-    expect(upstream).toHaveLength(1);
-    await request("submit/next", "Open a fresh turn.");
-    expect(await request("wait/next")).toMatchObject({ status: "done", text: "Follow-up after eviction." });
-    expect(upstream).toHaveLength(2);
-    expect(upstream[1]).not.toContain("Start both fixture reads.");
-    expect(await request("stats")).toMatchObject({ refunds: 1, reviews: 1 });
-  }, { PARALLEL_TOOL_CASE: "crash" });
-}, 70_000);
+	await withHarness(
+		(_request, index) =>
+			index === 1
+				? {
+						tools: [
+							{ id: "toolu_refund", name: "refund" },
+							{ id: "toolu_review", name: "review" },
+						],
+					}
+				: { text: "Follow-up after eviction." },
+		async ({ request, restart, upstream }) => {
+			await request("submit/first", "Start both fixture reads.")
+			await expect
+				.poll(() => request("stats"), { timeout: 8_000 })
+				.toMatchObject({ refunds: 1, reviews: 1 })
+			expect(upstream).toHaveLength(1)
+			await expect(request("crash")).rejects.toThrow()
+			await restart({ PARALLEL_TOOL_CASE: "crash" })
+			expect(await request("wait/first")).toMatchObject({
+				status: "unanswered",
+				reason: "interrupted",
+				cause: "restarted",
+			})
+			expect(await request("stats")).toMatchObject({ refunds: 1, reviews: 1 })
+			expect(upstream).toHaveLength(1)
+			await request("submit/next", "Open a fresh turn.")
+			expect(await request("wait/next")).toMatchObject({
+				status: "done",
+				text: "Follow-up after eviction.",
+			})
+			expect(upstream).toHaveLength(2)
+			expect(upstream[1]).not.toContain("Start both fixture reads.")
+			expect(await request("stats")).toMatchObject({ refunds: 1, reviews: 1 })
+		},
+		{ PARALLEL_TOOL_CASE: "crash" },
+	)
+}, 70_000)

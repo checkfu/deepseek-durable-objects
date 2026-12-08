@@ -1,85 +1,90 @@
 {
-  "name": "@checkfu/deepseek-durable-objects",
-  "version": "0.0.6",
-  "description": "DeepSeek agent sessions for SQLite-backed Cloudflare Durable Objects.",
-  "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/checkfu/deepseek-durable-objects.git"
-  },
-  "files": [
-    "CHANGELOG.md",
-    "dist",
-    "docs/ENGINE.md",
-    "examples/worker",
-    "examples/harness-worker",
-    "THIRD_PARTY_LICENSES.md"
-  ],
-  "type": "module",
-  "sideEffects": false,
-  "exports": {
-    ".": {
-      "types": "./dist/DeepSeek.d.ts",
-      "default": "./dist/DeepSeek.js"
-    },
-    "./engine": {
-      "types": "./dist/DeepSeek.d.ts",
-      "default": "./dist/DeepSeek.js"
-    },
-    "./harness": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./transport": {
-      "types": "./dist/WorkerdTransport.d.ts",
-      "default": "./dist/WorkerdTransport.js"
-    },
-    "./workerd": {
-      "types": "./dist/WorkerdBuild.d.ts",
-      "default": "./dist/WorkerdBuild.js"
-    },
-    "./package.json": "./package.json"
-  },
-  "scripts": {
-    "build": "bun scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run --pool=threads --no-allowOnly",
-    "verify": "bun run build && bun run typecheck && bun run test"
-  },
-  "devDependencies": {
-    "@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
-    "@cfworker/json-schema": "4.1.1",
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm-deepseek": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-session-persistence": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "@types/node": "26.6.6",
-    "agents": "0.35.0",
-    "eventsource-parser": "3.1.1",
-    "miniflare": "5.20261117.0-beta",
-    "rolldown": "1.2.16",
-    "typescript": "7.0.2",
-    "unenv": "2.0.0-rc.24",
-    "vitest": "5.1.1",
-    "wrangler": "4.171.0",
-    "zod": "4.6.6"
-  },
-  "engines": {
-    "node": ">=22.18.0"
-  },
-  "peerDependencies": {
-    "agents": "^0.35.0"
-  },
-  "peerDependenciesMeta": {
-    "agents": { "optional": true }
-  },
-  "packageManager": "bun@1.4.2"
+	"name": "@checkfu/deepseek-durable-objects",
+	"version": "0.0.6",
+	"description": "DeepSeek agent sessions for SQLite-backed Cloudflare Durable Objects.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/checkfu/deepseek-durable-objects.git"
+	},
+	"files": [
+		"CHANGELOG.md",
+		"dist",
+		"docs/ENGINE.md",
+		"examples/worker",
+		"examples/harness-worker",
+		"THIRD_PARTY_LICENSES.md"
+	],
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./dist/DeepSeek.d.ts",
+			"default": "./dist/DeepSeek.js"
+		},
+		"./engine": {
+			"types": "./dist/DeepSeek.d.ts",
+			"default": "./dist/DeepSeek.js"
+		},
+		"./harness": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./transport": {
+			"types": "./dist/WorkerdTransport.d.ts",
+			"default": "./dist/WorkerdTransport.js"
+		},
+		"./workerd": {
+			"types": "./dist/WorkerdBuild.d.ts",
+			"default": "./dist/WorkerdBuild.js"
+		},
+		"./package.json": "./package.json"
+	},
+	"scripts": {
+		"build": "bun scripts/build.mjs",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest run --pool=threads --no-allowOnly",
+		"format": "oxfmt .",
+		"format:check": "oxfmt --check .",
+		"verify": "bun run format:check && bun run build && bun run typecheck && bun run test"
+	},
+	"devDependencies": {
+		"@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
+		"@cfworker/json-schema": "4.1.1",
+		"@deepseek-ai/cordis": "4.1.0",
+		"@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-llm-deepseek": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-session": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-session-persistence": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+		"@types/node": "26.6.6",
+		"agents": "0.35.0",
+		"eventsource-parser": "3.1.1",
+		"miniflare": "5.20261117.0-beta",
+		"oxfmt": "0.79.0",
+		"rolldown": "1.2.16",
+		"typescript": "7.0.2",
+		"unenv": "2.0.0-rc.24",
+		"vitest": "5.1.1",
+		"wrangler": "4.171.0",
+		"zod": "4.6.6"
+	},
+	"peerDependencies": {
+		"agents": "^0.35.0"
+	},
+	"peerDependenciesMeta": {
+		"agents": {
+			"optional": true
+		}
+	},
+	"engines": {
+		"node": ">=22.18.0"
+	},
+	"packageManager": "bun@1.4.2"
 }
