@@ -5856,9 +5856,11 @@ const openRouterMessagesResponse = (response) => {
 		headers
 	});
 };
+// src/DispatchScope.ts
+const deepSeekDispatchScope = new AsyncLocalStorage();
 // src/WorkerdTransport.ts
-const modelDispatch = new AsyncLocalStorage();
-const withDeepSeekDispatch = (provider, dispatch, read, fetchUpstream = globalThis.fetch) => modelDispatch.run({
+const withDeepSeekDispatch = (provider, dispatch, read, fetchUpstream = globalThis.fetch) => deepSeekDispatchScope.run({
+	source: "host",
 	provider,
 	dispatch,
 	fetchUpstream
@@ -5885,7 +5887,7 @@ const fetch = async (input, init) => {
 	const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
 	const url = new URL(typeof input === "object" && "url" in input ? input.url : String(input));
 	if (method !== "POST" || !url.pathname.endsWith("/messages")) return send(init);
-	const requestScope = modelDispatch.getStore();
+	const requestScope = deepSeekDispatchScope.getStore();
 	if (requestScope === void 0) throw new Error("No active turn owns the provider request.");
 	const openRouter = requestScope.provider === "openrouter";
 	const options = openRouter ? openRouterMessagesInit(init ?? {}) : init;
@@ -5894,4 +5896,4 @@ const fetch = async (input, init) => {
 		return openRouter ? openRouterMessagesResponse(response) : response;
 	}, init?.signal ?? request?.signal);
 };
-export { isJsonObject as a, _null as c, literal as d, number as f, union as h, decodeJsonObject as i, array as l, string as m, fetch as n, parseJsonObject as o, object as p, withDeepSeekDispatch as r, createParser as s, createRequire as t, custom as u };
+export { decodeJsonObject as a, createParser as c, custom as d, literal as f, union as g, string as h, deepSeekDispatchScope as i, _null as l, object as m, fetch as n, isJsonObject as o, number as p, withDeepSeekDispatch as r, parseJsonObject as s, createRequire as t, array as u };
