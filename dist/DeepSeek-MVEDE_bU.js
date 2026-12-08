@@ -18964,7 +18964,7 @@ const openDeepSeekSession = async (options) => {
 	const { storage } = options;
 	const provider = options.provider ?? options.first.provider;
 	const model = options.model ?? options.first.modelId;
-	const system = options.system === void 0 ? options.first.system : options.system;
+	const defaultSystem = options.system === void 0 ? options.first.system : options.system;
 	const maxTokens = options.maxTokens ?? 8192;
 	const contextWindow = options.contextWindow ?? 1e6;
 	if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) throw new RangeError("DeepSeek model token settings must be positive safe integers.");
@@ -19135,11 +19135,13 @@ const openDeepSeekSession = async (options) => {
 			order: 0,
 			interpolate: false,
 			complete: true,
-			text: () => [
-				system ?? "",
-				current?.request.systemContext ?? "",
-				options.systemInstructions ?? ""
-			].filter(Boolean).join("\n\n")
+			text: () => {
+				return [
+					(options.system === void 0 ? current === void 0 ? defaultSystem : current.request.system : options.system) ?? "",
+					current?.request.systemContext ?? "",
+					options.systemInstructions ?? ""
+				].filter(Boolean).join("\n\n");
+			}
 		});
 	};
 	const imageToolFailure = (text, notice) => ({
