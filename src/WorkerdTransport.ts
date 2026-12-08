@@ -1,24 +1,18 @@
 import manifest from "@deepseek-ai/dsh-llm/package.json" with { type: "json" }
 import { openRouterMessagesInit, openRouterMessagesResponse } from "./OpenRouterMessages.ts"
-import { AsyncLocalStorage } from "node:async_hooks"
+import { deepSeekDispatchScope } from "./DispatchScope.ts"
 
 export type DeepSeekDispatch = (
 	send: () => Promise<Response>,
 	signal?: AbortSignal | null,
 ) => Promise<Response>
 
-const modelDispatch = new AsyncLocalStorage<{
-	readonly provider: string
-	readonly dispatch: DeepSeekDispatch
-	readonly fetchUpstream: typeof globalThis.fetch
-}>()
-
 export const withDeepSeekDispatch = <Value>(
 	provider: string,
 	dispatch: DeepSeekDispatch,
 	read: () => Value,
 	fetchUpstream: typeof globalThis.fetch = globalThis.fetch,
-): Value => modelDispatch.run({ provider, dispatch, fetchUpstream }, read)
+): Value => deepSeekDispatchScope.run({ source: "host", provider, dispatch, fetchUpstream }, read)
 
 /** The bundled LLM package reads its version through Node's createRequire. */
 export const createRequire = () => (specifier: string) => {
@@ -51,7 +45,7 @@ export const fetch: typeof globalThis.fetch = async (input, init) => {
 	if (method !== "POST" || !url.pathname.endsWith("/messages")) {
 		return send(init)
 	}
-	const requestScope = modelDispatch.getStore()
+	const requestScope = deepSeekDispatchScope.getStore()
 	if (requestScope === undefined) {
 		throw new Error("No active turn owns the provider request.")
 	}

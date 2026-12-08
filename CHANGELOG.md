@@ -2,6 +2,8 @@
 
 ## 0.0.6
 
+- Preserve the dispatch and fetch hooks installed by existing `/transport` callers. Engines configured with their own request hooks use those settings.
+
 - A host with durable tool receipts can reconcile an interrupted tool and continue without sending the tool again.
 
 - Keep saved replies and approval events when a submitted message reuses their ID.

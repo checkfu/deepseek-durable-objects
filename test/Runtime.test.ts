@@ -4,6 +4,7 @@ import { once } from "node:events"
 import { text } from "node:stream/consumers"
 import { openDeepSeekSession } from "@checkfu/deepseek-durable-objects/engine"
 import type { DeepSeekStorage, DeepSeekTurn } from "@checkfu/deepseek-durable-objects/engine"
+import { withDeepSeekDispatch } from "@checkfu/deepseek-durable-objects/transport"
 import { expect, it } from "vitest"
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
 
@@ -70,15 +71,38 @@ it("requires a custom provider endpoint before opening the runtime", async () =>
 	).rejects.toThrow("A base URL is required for a custom DeepSeek provider.")
 })
 
-it.each([false, true])(
-	"runs without a Checkfu host and restores the native conversation (legacy observer %s)",
-	async (legacy) => {
+it.each(["standalone", "legacy", "explicit"] as const)(
+	"restores the native conversation and preserves %s request routing",
+	async (mode) => {
 		let chunks = 0
+		let legacyDispatches = 0
+		let explicitDispatches = 0
 		const requests: Array<string> = []
+		const hostHeaders: Array<string | string[] | undefined> = []
+		const markHost =
+			(host: string): typeof fetch =>
+			(input, init) => {
+				const request = new Request(input, init)
+				request.headers.set("x-fixture-host", host)
+				return fetch(request)
+			}
+		const withHost = <Value>(run: () => Value): Value =>
+			mode === "standalone"
+				? run()
+				: withDeepSeekDispatch(
+						"deepseek",
+						(send) => {
+							legacyDispatches++
+							return send()
+						},
+						run,
+						markHost("legacy"),
+					)
 		const provider = createServer((request, response) => {
 			void text(request).then(
 				(body) => {
 					requests.push(body)
+					hostHeaders.push(request.headers["x-fixture-host"])
 					const reply = requests.length === 1 ? "The marker is violet." : "Violet is still saved."
 					const stream = scriptedMessage(requests.length, { text: reply })
 					response.writeHead(stream.status, Object.fromEntries(stream.headers))
@@ -113,7 +137,7 @@ it.each([false, true])(
 					system: "Use this session policy.",
 					recoveryAlarm: false,
 					baseUrl: `http://127.0.0.1:${address.port}`,
-					...(legacy
+					...(mode === "legacy"
 						? {
 								recordRequests: () =>
 									async function* (source) {
@@ -124,23 +148,42 @@ it.each([false, true])(
 									},
 							}
 						: {}),
+					...(mode === "explicit"
+						? {
+								fetchUpstream: markHost("explicit"),
+								recordRequests: () => {
+									throw new Error("The explicit observer must own dispatch.")
+								},
+								modelRequests: () => () => ({
+									dispatch: (send: () => Promise<Response>) => {
+										explicitDispatches++
+										return send()
+									},
+									onChunk: async () => {},
+									close: async () => {},
+								}),
+							}
+						: {}),
 					tools: noTools,
 				})
 			const signal = AbortSignal.timeout(10_000)
 			const driver = await reopen()
-			await driver.submit(first, signal)
+			await withHost(() => driver.submit(first, signal))
 			const result = await driver.settle(first, signal)
 			expect(result).toMatchObject({ kind: "finished", text: "The marker is violet." })
 			const restarted = await reopen()
 			expect(await restarted.settle(first, signal)).toEqual(result)
 			const followup = { ...first, operationId: "second", text: "What is the marker?" }
-			await restarted.submit(followup, signal)
+			await withHost(() => restarted.submit(followup, signal))
 			expect(await restarted.settle(followup, signal)).toMatchObject({
 				kind: "finished",
 				text: "Violet is still saved.",
 			})
 			expect(requests).toHaveLength(2)
-			if (legacy) expect(chunks).toBeGreaterThan(0)
+			expect(hostHeaders).toEqual(mode === "standalone" ? [undefined, undefined] : [mode, mode])
+			expect(legacyDispatches).toBe(mode === "legacy" ? 2 : 0)
+			expect(explicitDispatches).toBe(mode === "explicit" ? 2 : 0)
+			if (mode === "legacy") expect(chunks).toBeGreaterThan(0)
 			for (const request of requests) {
 				expect(JSON.parse(request)).toMatchObject({
 					model: "deepseek-flash",
