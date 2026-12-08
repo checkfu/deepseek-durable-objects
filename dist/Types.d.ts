@@ -4,7 +4,7 @@ import type { DeepSeekStorage } from "./Storage.ts";
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts";
 export declare const deepSeekImageMediaTypes: readonly ["image/png", "image/jpeg", "image/webp", "image/gif"];
 export interface DeepSeekImageInput {
-    readonly media_type: typeof deepSeekImageMediaTypes[number];
+    readonly media_type: (typeof deepSeekImageMediaTypes)[number];
     readonly data: string;
 }
 /** An image was refused before a model request was submitted. */
