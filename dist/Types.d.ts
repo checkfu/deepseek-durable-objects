@@ -152,6 +152,12 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
         readonly call: (request: Request, call: DeepSeekToolCall, signal: AbortSignal, context: {
             readonly sequence: number;
         }) => Promise<DeepSeekToolOutcome<Action>>;
+        /** Resolve an interrupted call from the host's durable receipt without executing the tool. */
+        readonly recover?: (request: Request, call: DeepSeekToolCall, signal: AbortSignal, context: {
+            readonly sequence: number;
+        }) => Promise<Extract<DeepSeekToolOutcome<Action>, {
+            kind: "result";
+        }> | undefined>;
     };
     readonly startPreview?: (operationId: string, timestamp: number) => Preview | undefined;
     readonly apiKey: string | null;
