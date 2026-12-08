@@ -263,6 +263,35 @@ it("resumes a saved approval before a queued follow-up without re-sending the pr
   });
 }, 30_000);
 
+it("preserves saved transcript messages when caller and generated IDs collide", async () => {
+  await withHarness((_request, index) => ({ text: `Provider reply ${index}.` }), async ({ request, restart, upstream }) => {
+    await request("submit/first", "First prompt.");
+    expect(await request("wait/first")).toMatchObject({ status: "done", text: "Provider reply 1." });
+    const savedReply = { id: "reply:0:first", role: "assistant", parts: [{ type: "text", text: "Provider reply 1." }] };
+    await expect(request("submit/conflict", {
+      messageId: savedReply.id, parts: [{ type: "text", text: "Must not overwrite the saved reply." }],
+    })).rejects.toThrow();
+    await expect(request(`submit/${savedReply.id}`, "Must not overwrite by operation ID either.")).rejects.toThrow();
+    expect(upstream).toHaveLength(1);
+    expect(await request("transcript")).toContainEqual(savedReply);
+
+    const reservedByUser = { id: "reply:0:future", role: "user", parts: [{ type: "text", text: "A caller owns this ID." }] };
+    expect(await request("submit/owner", {
+      messageId: reservedByUser.id, parts: reservedByUser.parts,
+    })).toMatchObject({ accepted: true });
+    await request("wait/owner");
+    await restart();
+    expect(await request("submit/future", "Append a reply without changing past IDs.")).toMatchObject({ accepted: true });
+    expect(await request("wait/future")).toMatchObject({ status: "done", text: "Provider reply 3." });
+    const messages = await request("transcript") as SessionWatch["state"]["messages"];
+    expect(messages).toContainEqual(savedReply);
+    expect(messages).toContainEqual(reservedByUser);
+    expect(messages.at(-1)).toMatchObject({ role: "assistant", parts: [{ type: "text", text: "Provider reply 3." }] });
+    expect(messages.at(-1)?.id).not.toBe(reservedByUser.id);
+    expect(upstream).toHaveLength(3);
+  });
+}, 30_000);
+
 it("deduplicates an accepted operation after result pruning", async () => {
   await withHarness(() => ({ text: "Answered." }), async ({ request, upstream }) => {
     await request("submit/first", "The first prompt.");

@@ -168,13 +168,16 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     if (!id || id.length > 512) throw new TypeError("Enter an operation ID of at most 512 characters.");
     if (this.#kv.get(seenKey(id)) !== undefined) return { operationId: id, session: root, accepted: false };
     const normalized = normalize(input);
-    const checkBusy = () => {
+    const checkAdmission = () => {
       if (this.#resetting || (normalized.kind === "prompt" && this.#options.busy === "reject" &&
           (this.#drive !== undefined || this.#parked() !== undefined || this.#pending().length > 0))) {
         throw new DeepSeekHarnessBusy("The session has unfinished work.");
       }
+      if (normalized.kind === "prompt" && this.#messageRole(normalized.messageId ?? id) !== undefined) {
+        throw new TypeError("A transcript message already uses this ID.");
+      }
     };
-    checkBusy();
+    checkAdmission();
     this.#admissions++;
     let accepted: boolean;
     try {
@@ -182,7 +185,7 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
       await this.#wake();
       accepted = this.#storage.transactionSync(() => {
         if (this.#kv.get(seenKey(id)) !== undefined) return false;
-        checkBusy();
+        checkAdmission();
         this.#kv.put(seenKey(id), true);
         this.#kv.put(operationKey(id), { id, input: normalized, status: "queued" } satisfies Operation);
         this.#kv.put(pendingKey, [...(this.#kv.get<string[]>(pendingKey) ?? []), id]);
@@ -295,6 +298,30 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
     }
   }
 
+  #messageRole(id: string): TranscriptMessage["role"] | undefined {
+    return this.#storage.sql.exec<{ role: TranscriptMessage["role"] }>(
+      "SELECT json_extract(body, '$.role') AS role FROM deepseek_harness_messages WHERE generation = ? AND id = ?",
+      this.#state().generation, id,
+    ).toArray()[0]?.role;
+  }
+
+  #newMessageId() {
+    const id = crypto.randomUUID();
+    if (this.#messageRole(id) !== undefined) throw new Error("Could not allocate a transcript message ID.");
+    return id;
+  }
+
+  #assistantMessageId(id: string) {
+    if (this.#messageRole(id) !== "user") return id;
+    // A caller can claim a future assistant ID. Keep the replacement stable for approval updates.
+    const key = `${prefix}assistant-message:${id}`;
+    const saved = this.#kv.get<string>(key);
+    if (saved !== undefined) return saved;
+    const replacement = this.#newMessageId();
+    this.#kv.put(key, replacement);
+    return replacement;
+  }
+
   #saveMessage(message: TranscriptMessage) {
     this.#storage.sql.exec(
       `INSERT INTO deepseek_harness_messages(generation, id, body) VALUES (?, ?, ?)
@@ -305,7 +332,7 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
 
   #approvalMessage(call: DeepSeekApproval, decision?: Extract<ToolAnswer, { type: "approval" }>): TranscriptMessage {
     return {
-      id: `approval:${call.approvalId}`, role: "assistant",
+      id: this.#assistantMessageId(`approval:${call.approvalId}`), role: "assistant",
       parts: [{
         type: "tool", toolCallId: call.toolCallId, toolName: call.toolName, input: call.input,
         state: decision === undefined ? "approval-requested" : "approval-responded",
@@ -367,8 +394,10 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
         ...(handoff === undefined ? {} : { systemContext: handoff }),
       },
     };
+    const requestedId = input.messageId ?? op.id;
     const message: TranscriptMessage = {
-      id: input.messageId ?? op.id, role: "user", parts: [{ type: "text", text: input.text }],
+      id: this.#messageRole(requestedId) === undefined ? requestedId : this.#newMessageId(),
+      role: "user", parts: [{ type: "text", text: input.text }],
     };
     this.#storage.transactionSync(() => {
       this.#kv.put(operationKey(op.id), { ...op, status: "placed", placed: placement } satisfies Operation);
@@ -423,7 +452,8 @@ export class DeepSeekHarness extends LifecycleCapability implements AgentHarness
           if (outcome.kind === "finished" || outcome.kind === "refused") {
             this.#kv.delete(unpublishedKey);
             messages.push({
-              id: `reply:${turn.operationId}`, role: "assistant", parts: [{ type: "text", text: outcome.text }],
+              id: this.#assistantMessageId(`reply:${turn.operationId}`),
+              role: "assistant", parts: [{ type: "text", text: outcome.text }],
             });
           }
         }
