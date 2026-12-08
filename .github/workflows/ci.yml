@@ -90,7 +90,7 @@ jobs:
         working-directory: harnesses
         run: |
           tarball="$(ls "$RUNNER_TEMP"/pack/*.tgz)"
-          jq --arg pin "file:$tarball" '.dependencies["@checkfu/deepseek-durable-objects"] = $pin' package.json > package.next.json
+          jq --tab --arg pin "file:$tarball" '.dependencies["@checkfu/deepseek-durable-objects"] = $pin' package.json > package.next.json
           mv package.next.json package.json
           bun install
           bun install --cwd container --frozen-lockfile
