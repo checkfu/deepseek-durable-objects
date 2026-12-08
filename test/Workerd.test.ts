@@ -1,13 +1,12 @@
-import cloudflare from "@alchemy.run/cloudflare-runtime/rolldown"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
-import { deepSeekWorkerdBuild } from "@checkfu/deepseek-durable-objects/workerd"
 import { convertV4MiniflareOptions, Miniflare } from "miniflare"
-import { rolldown } from "rolldown"
 import { expect, it } from "vitest"
+import { bundleWorkerdFixture } from "./helpers/BundleWorkerd.ts"
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
+
+const writeEngineWorker = bundleWorkerdFixture(new URL("./fixtures/worker.mjs", import.meta.url))
 
 const refusals = [
 	{ name: "text refusal", answer: { text: "Unreviewed provider text.", refusal: "complete" } },
@@ -233,15 +232,7 @@ it.each([
 		}> = []
 		let worker: Miniflare | undefined
 		try {
-			const bundle = await rolldown({
-				input: fileURLToPath(new URL("./fixtures/worker.mjs", import.meta.url)),
-				plugins: [deepSeekWorkerdBuild, cloudflare({ compatibilityDate, compatibilityFlags })],
-			})
-			try {
-				await bundle.write({ file: script, format: "esm" })
-			} finally {
-				await bundle.close()
-			}
+			await writeEngineWorker(script)
 			const open = (holdRecoveryScan = false) =>
 				new Miniflare(
 					convertV4MiniflareOptions({

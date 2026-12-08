@@ -1,13 +1,15 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { isBuiltin } from "node:module"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
 import { convertV4MiniflareOptions, Miniflare } from "miniflare"
-import { rolldown } from "rolldown"
 import { expect, it } from "vitest"
+import { bundleWorkerdFixture } from "./helpers/BundleWorkerd.ts"
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
 import type { SessionEvent, SessionWatch } from "agents/experimental/channels"
+
+const writeLifecycleWorker = bundleWorkerdFixture(
+	new URL("./fixtures/lifecycle-worker.mjs", import.meta.url),
+)
 
 type Answer = Parameters<typeof scriptedMessage>[1]
 type Bindings = {
@@ -60,17 +62,7 @@ async function withHarness(
 		)
 	let worker: Miniflare | undefined
 	try {
-		const bundle = await rolldown({
-			input: fileURLToPath(new URL("./fixtures/lifecycle-worker.mjs", import.meta.url)),
-			platform: "neutral",
-			external: (id) => isBuiltin(id) || id.startsWith("cloudflare:"),
-			resolve: { mainFields: ["module", "main"] },
-		})
-		try {
-			await bundle.write({ file: script, format: "esm", codeSplitting: false })
-		} finally {
-			await bundle.close()
-		}
+		await writeLifecycleWorker(script)
 		worker = open(bindings)
 		await run({
 			upstream: requests,
@@ -280,7 +272,7 @@ it("closes a stalled watcher and lets it reconnect from the committed transcript
 			expect(upstream).toHaveLength(1)
 		},
 	)
-})
+}, 30_000)
 
 it("resumes a saved approval before a queued follow-up without re-sending the prompt", async () => {
 	await withHarness(

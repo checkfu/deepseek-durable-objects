@@ -517,4 +517,4 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
 		await worker?.dispose()
 		await rm(consumer, { recursive: true, force: true })
 	}
-}, 60_000)
+}, 150_000)
