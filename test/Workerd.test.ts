@@ -108,6 +108,26 @@ it.each([
     route: hostRoute,
     crashDuringResume: true,
   },
+  {
+    name: "a host-reconciled tool interrupted before it returned",
+    answer: confirm,
+    route: hostRoute,
+    recoverStartedTool: true,
+  },
+  {
+    name: "a host-reconciled tool when its continuation request is interrupted",
+    answer: confirm,
+    route: hostRoute,
+    recoverStartedTool: true,
+    crashDuringContinuation: true,
+  },
+  {
+    name: "a host-reconciled tool cancelled while recovering durable state",
+    answer: confirm,
+    route: hostRoute,
+    recoverStartedTool: true,
+    cancelDuringRecovery: true,
+  },
   { name: "two explicitly parallel tools", answer: twoTools, route: hostRoute, parallelTools: ["confirm", "review"] },
   { name: "a parallel tool with a serial sibling", answer: twoTools, route: hostRoute, parallelTools: ["confirm"] },
   { name: "refusal after a parked tool", answer: confirm, route: hostRoute, continuation: "refused" },
@@ -142,6 +162,7 @@ it.each([
     const { answer, route } = scenario;
     const continuation = "continuation" in scenario ? scenario.continuation : undefined;
     const crashDuringResume = "crashDuringResume" in scenario;
+    const heldContinuation = "crashDuringContinuation" in scenario ? Promise.withResolvers<void>() : undefined;
     const parallelTools = "parallelTools" in scenario ? scenario.parallelTools : undefined;
     const withReasoning = "includeReasoning" in scenario;
     const includeReasoning = withReasoning && scenario.includeReasoning;
@@ -167,7 +188,7 @@ it.each([
       } finally {
         await bundle.close();
       }
-      const open = () =>
+      const open = (holdRecoveryScan = false) =>
         new Miniflare(
           convertV4MiniflareOptions({
             modulesRoot: output,
@@ -180,10 +201,14 @@ it.each([
               ...("image" in scenario ? { INPUT_IMAGES: [scenario.image] } : {}),
               ...("resultImage" in scenario ? { RESULT_IMAGES: [scenario.resultImage] } : {}),
               ...("immediateTool" in scenario ? { IMMEDIATE_TOOLS: true, TOOL_ERROR: true } : {}),
+              ...("recoverStartedTool" in scenario ? {
+                IMMEDIATE_TOOLS: true, HOLD_CONFIRM: true, RECOVER_TOOL: true,
+              } : {}),
               ...(parallelTools === undefined ? {} : {
                 IMMEDIATE_TOOLS: true, HOLD_CONFIRM: true, PARALLEL_TOOLS: [...parallelTools],
               }),
               HOLD_IMAGE: "stopImage" in scenario,
+              HOLD_RECOVERY_SCAN: holdRecoveryScan,
               MULTI_TOOLS: crashDuringResume || parallelTools !== undefined,
               INCLUDE_REASONING: includeReasoning,
               PROVIDER_ROUTE: {
@@ -202,6 +227,7 @@ it.each([
                 authorization: request.headers.get("authorization"),
               });
               requests.push(await request.text());
+              if (requests.length === 2 && heldContinuation !== undefined) await heldContinuation.promise;
               if ("image" in scenario || "resultImage" in scenario) {
                 expect(request.headers.get("anthropic-beta") ?? "").not.toContain("files-api");
               }
@@ -235,6 +261,85 @@ it.each([
           }
         : answer.refusal === "complete" ? refused : { kind: "failed" };
       worker = open();
+      if ("recoverStartedTool" in scenario) {
+        let endedBeforeCrash: string | undefined;
+        const started = worker.dispatchFetch("http://example.test/", { method: "POST" })
+          .then(async (response) => {
+            endedBeforeCrash = await response.text();
+            return response.status;
+          }, (error: unknown) => {
+            endedBeforeCrash = String(error);
+            return 0;
+          });
+        const stats = async () => (await worker!.dispatchFetch("http://example.test/tool-stats")).json();
+        await expect.poll(async () => ({
+          counts: await stats(), providerRequests: requests.length, endedBeforeCrash,
+        }), { timeout: 5000 }).toEqual({
+          counts: { confirm: { started: 1, completed: 0 } },
+          providerRequests: 1,
+          endedBeforeCrash: undefined,
+        });
+        expect(requests).toHaveLength(1);
+        await worker.dispatchFetch("http://example.test/crash", { method: "POST" }).catch(() => {});
+        expect(await started).not.toBe(200);
+        await worker.dispose();
+        worker = open("cancelDuringRecovery" in scenario);
+        expect(await (await worker.dispatchFetch("http://example.test/")).json()).toEqual({
+          kind: "interrupted", cause: "restarted",
+        });
+        expect(requests).toHaveLength(1);
+        const recovering = worker.dispatchFetch("http://example.test/", { method: "POST" });
+        let finished: unknown;
+        if ("cancelDuringRecovery" in scenario) {
+          const readFixtureState = (path: string) =>
+            worker!.dispatchFetch("http://example.test/" + path).then((response) => response.json());
+          try {
+            await expect.poll(() => readFixtureState("recovery-scanning")).toBe(true);
+            const cancelled = worker.dispatchFetch("http://example.test/cancel", { method: "POST" });
+            await expect.poll(() => readFixtureState("cancel-submitted")).toBe(true);
+            await worker.dispatchFetch("http://example.test/release-recovery");
+            expect(await (await cancelled).json()).toBe(true);
+          } finally {
+            await worker.dispatchFetch("http://example.test/release-recovery");
+          }
+          finished = { kind: "interrupted", cause: "cancelled" };
+          expect(await (await recovering).json()).toEqual(finished);
+        } else if (heldContinuation === undefined) {
+          const recovered = await recovering;
+          expect(recovered.status, await recovered.clone().text()).toBe(200);
+          finished = await recovered.json();
+          expect(finished).toMatchObject({ kind: "finished", text: "Continuation received." });
+        } else {
+          const status = recovering.then(async (response) => {
+            await response.text();
+            return response.status;
+          }).catch(() => 0);
+          try {
+            await expect.poll(() => requests.length, { timeout: 5000 }).toBe(2);
+            await worker.dispatchFetch("http://example.test/crash", { method: "POST" }).catch(() => {});
+          } finally {
+            heldContinuation.resolve();
+          }
+          expect(await status).not.toBe(200);
+          finished = { kind: "interrupted", cause: "restarted" };
+        }
+        const expectedRequests = "cancelDuringRecovery" in scenario ? 1 : 2;
+        expect(requests).toHaveLength(expectedRequests);
+        if (expectedRequests === 2) {
+          expect(toolResultFrom(requests[1]!)).toMatchObject({
+            tool_use_id: "toolu_confirmation",
+            is_error: true,
+            content: [{ type: "text", text: "The tool may have changed provider state." }],
+          });
+        }
+        await worker.dispose();
+        worker = open();
+        expect(await (await worker.dispatchFetch("http://example.test/", { method: "POST" })).json()).toEqual(finished);
+        expect(await stats()).toEqual({ confirm: { started: 1, completed: 0 } });
+        expect(await (await worker.dispatchFetch("http://example.test/reconciled")).json()).toBe(expectedRequests - 1);
+        expect(requests).toHaveLength(expectedRequests);
+        return;
+      }
       if (parallelTools !== undefined) {
         const running = worker.dispatchFetch("http://example.test/", { method: "POST" })
           .then((response) => ({ response }), (error: unknown) => ({ error }));
@@ -504,6 +609,7 @@ it.each([
         ]);
       }
     } finally {
+      heldContinuation?.resolve();
       await worker?.dispose();
       await rm(output, { recursive: true, force: true });
     }
