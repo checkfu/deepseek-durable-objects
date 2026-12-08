@@ -64,6 +64,8 @@ export type {
 	DeepSeekFailure,
 	DeepSeekImageInput,
 	DeepSeekImagesBinding,
+	DeepSeekNativeToolEvent,
+	DeepSeekNativeToolsPlugin,
 	DeepSeekReasoningEffort,
 	DeepSeekRequestObserver,
 	DeepSeekSessionOptions,
@@ -276,6 +278,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 					options.maxInputImages,
 					options.maxRetainedImages,
 				)
+	const { nativeToolNames } =
+		options.nativeTools === undefined
+			? { nativeToolNames: new Set<string>() }
+			: await options.nativeTools.mount(host, {
+					hasAttachments: images !== undefined,
+				})
 	const connection = resolveAdapterOptions({
 		baseURL: baseUrl,
 		defaultContextWindow: contextWindow,
@@ -309,9 +317,40 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 				readonly recordStream: RecordNativeStream
 		  }
 		| undefined
+	const nativeCalls = new Map<string, { readonly name: string; readonly arguments: string }>()
+	const pendingNativeObservers = new Set<Promise<void>>()
 	host.on("session/event", (session, event) => {
-		if (current?.handle.agent.session === session && event.type === "tool/call") {
+		if (current?.handle.agent.session !== session) return
+		if (event.type === "tool/call") {
 			current.toolSequences.set(event.data.callId, event.seq)
+			if (nativeToolNames.has(event.data.name)) {
+				nativeCalls.set(event.data.callId, {
+					name: event.data.name,
+					arguments: event.data.arguments,
+				})
+			}
+			return
+		}
+		if (event.type === "tool/result" && options.nativeTools?.onNativeToolCall !== undefined) {
+			const callId = event.data.message.toolCallId
+			const call = nativeCalls.get(callId)
+			if (call === undefined) return
+			nativeCalls.delete(callId)
+			const output = event.data.message.content
+				.flatMap((block) => (block.type === "text" ? [block.text] : []))
+				.join("\n")
+			const task = Promise.resolve(
+				options.nativeTools.onNativeToolCall({
+					callId,
+					name: call.name,
+					arguments: call.arguments === "" ? {} : (parseJsonObject(call.arguments) ?? {}),
+					output,
+					isError: event.data.message.isError === true,
+				}),
+			).finally(() => {
+				pendingNativeObservers.delete(task)
+			})
+			pendingNativeObservers.add(task)
 		}
 	})
 	const scopedStream = async function* (
@@ -521,6 +560,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		}
 		registrations = []
 		for (const tool of tools) {
+			if (nativeToolNames.has(tool.name)) continue
 			registrations.push(
 				context.tools.register({
 					name: tool.name,
@@ -610,6 +650,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		finishing ??= (async () => {
 			try {
 				await handle.agent.whenIdle()
+				if (pendingNativeObservers.size > 0) {
+					await Promise.all(pendingNativeObservers)
+				}
 				await log.flush()
 			} catch (error) {
 				try {

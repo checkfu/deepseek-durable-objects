@@ -6,7 +6,7 @@ import { rolldown } from "rolldown"
 const root = fileURLToPath(new URL("../", import.meta.url))
 const dist = resolve(root, "dist")
 const declarations = await mkdtemp(resolve(root, ".declarations-"))
-const entries = ["index", "DeepSeek", "WorkerdTransport", "WorkerdBuild"]
+const entries = ["index", "DeepSeek", "NativeTools", "WorkerdTransport", "WorkerdBuild"]
 const inputs = Object.fromEntries(entries.map((entry) => [entry, resolve(root, `src/${entry}.ts`)]))
 
 const llmEntry = "/@deepseek-ai/dsh-llm/lib/index.js"
