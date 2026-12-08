@@ -15,6 +15,9 @@ export class Session extends DurableObject {
   #imageStarted = false;
   #releaseImage = Promise.withResolvers();
   #releaseConfirm = Promise.withResolvers();
+  #releaseRecovery = Promise.withResolvers();
+  #recoveryScanning = false;
+  #cancelSubmitted = false;
 
   async fetch(request) {
     const { storage } = this.ctx;
@@ -36,7 +39,19 @@ export class Session extends DurableObject {
       input: (stream) => images.input(stream),
     };
     this.#runtime ??= openDeepSeekSession({
-      storage,
+      storage: this.env.HOLD_RECOVERY_SCAN !== true ? storage : {
+        kv: storage.kv,
+        sync: () => storage.sync(),
+        transactionSync: (transaction) => storage.transactionSync(transaction),
+        setAlarm: (at) => storage.setAlarm(at),
+        list: async (options) => {
+          if (options?.prefix === "dsh-parked:") {
+            this.#recoveryScanning = true;
+            await this.#releaseRecovery.promise;
+          }
+          return storage.list(options);
+        },
+      },
       sessionId: "workerd-test",
       first: turn,
       apiKey: "fixture",
@@ -66,6 +81,16 @@ export class Session extends DurableObject {
         },
       }),
       tools: {
+        ...(this.env.RECOVER_TOOL === true ? {
+          recover: async (_turn, call) => {
+            if (call.id !== "toolu_confirmation" || call.name !== "confirm" ||
+                storage.kv.get("started:confirm") !== 1 || storage.kv.get("completed:confirm") !== undefined) {
+              return undefined;
+            }
+            storage.kv.put("reconciled:confirm", (storage.kv.get("reconciled:confirm") ?? 0) + 1);
+            return { kind: "result", text: "The tool may have changed provider state.", isError: true };
+          },
+        } : {}),
         list: async () => {
           if (this.env.HOLD_TOOL_LIST === true) {
             this.#imageStarted = true;
@@ -133,10 +158,19 @@ export class Session extends DurableObject {
         completed: storage.kv.get(`completed:${name}`) ?? 0,
       }])));
     }
-    if (path === "/crash" && request.method === "POST" && (this.env.MULTI_TOOLS || this.env.HOLD_IMAGE)) {
+    if (path === "/reconciled") return Response.json(storage.kv.get("reconciled:confirm") ?? 0);
+    if (path === "/crash" && request.method === "POST" &&
+        (this.env.MULTI_TOOLS || this.env.HOLD_IMAGE || this.env.HOLD_CONFIRM)) {
       this.ctx.abort("Stop the isolated tool fixture.");
     }
+    if (path === "/recovery-scanning") return Response.json(this.#recoveryScanning);
+    if (path === "/cancel-submitted") return Response.json(this.#cancelSubmitted);
+    if (path === "/release-recovery") {
+      this.#releaseRecovery.resolve();
+      return Response.json(null);
+    }
     if (path === "/cancel" && request.method === "POST") {
+      this.#cancelSubmitted = true;
       return Response.json(await runtime.cancel(turn.operationId));
     }
     const input = path === "/followup"

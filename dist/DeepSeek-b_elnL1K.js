@@ -1,4 +1,4 @@
-import { a as isJsonObject, c as custom, d as object$1, f as string$1, i as decodeJsonObject, l as literal, n as fetch, o as createParser, p as union, r as withDeepSeekDispatch, s as array, t as createRequire, u as number } from "./WorkerdTransport-DC3rgYP6.js";
+import { a as isJsonObject, c as array, d as number, f as object$1, i as decodeJsonObject, l as custom, m as union, n as fetch, o as parseJsonObject, p as string$1, r as withDeepSeekDispatch, s as createParser, t as createRequire, u as literal } from "./WorkerdTransport-N8scr1wy.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromise } from "node:util/types";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -18616,6 +18616,22 @@ const parkedModelCalls = (events, parked) => parked.tools.map(({ call, sequence 
 	if (modelCall?.type !== "tool/call") throw new Error("A parked DeepSeek tool has no durable model call.");
 	return modelCall;
 });
+const interruptedModelCalls = (events) => {
+	const end = events.at(-1);
+	const start = events.findLast((event) => event.type === "step/start");
+	if (end?.type !== "turn/end" || end.data.reason.kind !== "interrupted" || start === void 0) return [];
+	const calls = new Map(events.flatMap((event) => event.type === "tool/call" && event.seq > start.seq ? [[event.seq, event]] : []));
+	const pending = [];
+	for (const event of events) {
+		if (event.type !== "tool/result" || event.data.error?.code !== "TOOL_OUTCOME_UNKNOWN") continue;
+		const source = event.sourceEventSeqs;
+		const call = source?.length === 1 ? calls.get(source[0]) : void 0;
+		if (call === void 0 || call.data.callId !== event.data.message.toolCallId || call.data.turn !== event.data.turn || call.data.step !== event.data.step) return [];
+		pending.push(call);
+		calls.delete(call.seq);
+	}
+	return pending;
+};
 const applyToolResult = (session, events, modelCall, result) => {
 	const slots = events.filter((event) => event.type === "tool/result" && event.data.message.toolCallId === modelCall.data.callId && event.sourceEventSeqs?.includes(modelCall.seq) === true);
 	if (slots.some((event) => {
@@ -18995,9 +19011,15 @@ const openDeepSeekSession = async (options) => {
 	});
 	const scopedStream = async function* (source, observer) {
 		const iterator = source[Symbol.asyncIterator]();
+		const dispatch = observer?.dispatch ?? ((send) => send());
+		const fencedDispatch = options.tools.recover === void 0 ? dispatch : async (send, signal) => {
+			await log.flush();
+			signal?.throwIfAborted();
+			return dispatch(send, signal);
+		};
 		try {
 			for (;;) {
-				const next = await withDeepSeekDispatch(provider, observer?.dispatch ?? ((send) => send()), () => iterator.next(), options.fetchUpstream);
+				const next = await withDeepSeekDispatch(provider, fencedDispatch, () => iterator.next(), options.fetchUpstream);
 				if (next.done === true) return;
 				await observer?.onChunk(next.value);
 				yield next.value;
@@ -19460,9 +19482,9 @@ const openDeepSeekSession = async (options) => {
 		});
 		await wake(handle, request, segment, message, () => !signal.aborted && !wasCancelled(readOperation(request.operationId)));
 	};
-	const cancelParked = (operationId) => {
+	const cancelOperation = (operationId) => {
 		const operation = readOperation(operationId);
-		if (operation === void 0 || typeof operation === "number" || wasCancelled(operation) || readParked(operationId) === void 0) return false;
+		if (operation === void 0 || typeof operation === "number" || wasCancelled(operation)) return false;
 		storage.kv.put(key(operationId), {
 			...operation,
 			cancelledSession: options.sessionId
@@ -19470,11 +19492,20 @@ const openDeepSeekSession = async (options) => {
 		cancellationPending = true;
 		return true;
 	};
+	const cancelParked = (operationId) => readParked(operationId) !== void 0 && cancelOperation(operationId);
 	const cancel = async (operationId) => {
 		const parked = cancelParked(operationId);
 		const live = current;
 		const stopping = live?.request.operationId === operationId;
-		const admission = submitting?.operationId === operationId ? submitting.imageAdmission : void 0;
+		const submission = submitting?.operationId === operationId ? submitting : void 0;
+		if (submission?.recoveryAdmission !== void 0 && !stopping) {
+			const recovery = submission.recoveryAdmission;
+			recovery.controller.abort();
+			if (recovery.eligible) return cancelOperation(operationId) || parked;
+			await submission.completion;
+			return wasCancelled(readOperation(operationId)) || parked;
+		}
+		const admission = submission?.imageAdmission;
 		if (admission !== void 0 && !stopping && !admission.controller.signal.aborted) {
 			if (admission.initial) storage.kv.put(preparationCancellation(operationId), true);
 			admission.controller.abort();
@@ -19490,34 +19521,91 @@ const openDeepSeekSession = async (options) => {
 		});
 		return stopping || parked;
 	};
+	const stageInterruptedTools = async (request, operation, recovery, callerSignal, signal) => {
+		const recover = options.tools.recover;
+		if (recover === void 0) return void 0;
+		const segment = latestSegment(operation);
+		const offset = operationStart(operation);
+		const history = await readLog(offset, callerSignal);
+		const events = segmentEvents(history, offset, segment);
+		const end = events.at(-1)?.seq;
+		if (end === void 0 || history.slice(end - offset + 1).some((event) => event.type !== "session/end-seed")) return;
+		const calls = interruptedModelCalls(events);
+		if (calls.length === 0) return void 0;
+		recovery.eligible = true;
+		if (recovery.controller.signal.aborted) {
+			cancelOperation(request.operationId);
+			return;
+		}
+		signal.throwIfAborted();
+		const tools = [];
+		for (const { data, seq } of calls) {
+			const input = data.arguments === "" ? {} : parseJsonObject(data.arguments);
+			if (input === void 0) return void 0;
+			const call = {
+				id: data.callId,
+				name: data.name,
+				arguments: input
+			};
+			const result = await recover(request, call, signal, { sequence: seq });
+			signal.throwIfAborted();
+			if (result === void 0) return void 0;
+			tools.push({
+				call,
+				sequence: seq,
+				action: null,
+				outcome: await prepareToolResult(result, signal)
+			});
+		}
+		signal.throwIfAborted();
+		if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) return void 0;
+		const parked = {
+			start: operationStart(segment),
+			tools
+		};
+		storage.kv.put(parkedKey(request.operationId), parked);
+		return parked;
+	};
 	return {
 		submit: async (request, callerSignal) => {
 			callerSignal.throwIfAborted();
 			const operation = readOperation(request.operationId);
 			const parked = readParked(request.operationId);
-			if (options.apiKey === null || wasCancelled(operation) || wasPreparationCancelled(request.operationId) || operation !== void 0 && parked === void 0) return;
+			const preparingRecovery = typeof operation === "object" && parked === void 0 && options.tools.recover !== void 0;
+			if (options.apiKey === null || wasCancelled(operation) || wasPreparationCancelled(request.operationId) || operation !== void 0 && parked === void 0 && !preparingRecovery) return;
 			const activeOperationId = current?.request.operationId ?? submitting?.operationId;
 			if (activeOperationId === request.operationId) return;
 			if (activeOperationId !== void 0) throw new Error("The DeepSeek agent is not available for submission.");
 			const inputImages = request.images ?? [];
 			const preparingInputImages = operation === void 0 && inputImages.length > 0;
-			const admission = preparingInputImages || parked !== void 0 && images !== void 0 ? new AbortController() : void 0;
+			const recovery = preparingRecovery ? {
+				controller: new AbortController(),
+				eligible: false
+			} : void 0;
+			const imageAdmission = preparingInputImages || parked !== void 0 && images !== void 0 ? {
+				controller: new AbortController(),
+				initial: preparingInputImages
+			} : void 0;
+			const admission = recovery?.controller ?? imageAdmission?.controller;
 			const signal = admission === void 0 ? callerSignal : AbortSignal.any([callerSignal, admission.signal]);
+			const openingSignal = recovery === void 0 ? signal : callerSignal;
 			const completion = Promise.resolve().then(async () => {
 				if (maintenance !== void 0) await maintenance;
-				signal.throwIfAborted();
+				openingSignal.throwIfAborted();
 				if (!preparingInputImages && options.recoveryAlarm !== false) await options.storage.setAlarm(Date.now() + 5e3);
-				signal.throwIfAborted();
+				openingSignal.throwIfAborted();
 				const handle = await getAgent();
-				await repairCancelled(handle, signal);
+				await repairCancelled(handle, openingSignal);
 				if (operation === void 0 && options.whenParked === "reject") await checkParked(request);
-				signal.throwIfAborted();
+				openingSignal.throwIfAborted();
+				const ready = parked ?? (preparingRecovery && recovery !== void 0 ? await stageInterruptedTools(request, operation, recovery, callerSignal, signal) : void 0);
+				if (operation !== void 0 && ready === void 0) return;
 				const tools = await options.tools.list(request, signal);
 				signal.throwIfAborted();
 				if (wasCancelled(readOperation(request.operationId))) return;
 				registerTools(handle.agent.ctx, tools);
 				if (operation !== void 0) {
-					if (typeof operation !== "number" && parked !== void 0) await resume(request, operation, parked, handle, signal);
+					if (typeof operation !== "number" && ready !== void 0) await resume(request, operation, ready, handle, signal);
 					return;
 				}
 				const text = {
@@ -19563,10 +19651,8 @@ const openDeepSeekSession = async (options) => {
 			const submission = {
 				operationId: request.operationId,
 				completion,
-				...admission === void 0 ? {} : { imageAdmission: {
-					controller: admission,
-					initial: preparingInputImages
-				} }
+				...imageAdmission === void 0 ? {} : { imageAdmission },
+				...recovery === void 0 ? {} : { recoveryAdmission: recovery }
 			};
 			submitting = submission;
 			try {

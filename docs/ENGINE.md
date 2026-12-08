@@ -23,6 +23,8 @@ A tool can return `images` alongside `text` on a vision route. The engine uses t
 
 The engine saves a parked tool's outcome after it returns. It may call that tool again if the isolate stops inside its callback. Use `DeepSeekHarness` or a host-owned dispatch journal for tools with side effects.
 
+A host with a durable tool journal can supply `tools.recover` to reconcile an interrupted tool. Return the saved result or your journal’s unknown-outcome result for the exact call. Return `undefined` if you cannot confirm its identity. The callback must never execute the tool. Resubmitting the same operation can continue from a reconciled result. If the continuation already reached the provider before a restart, it stays interrupted.
+
 Set `parallel: true` on a tool declaration only if the tool can run alongside siblings, leaves shared state unchanged, and never pauses. The DeepSeek scheduler keeps serial tools exclusive and returns results in model order.
 
 The [engine Worker example](../examples/worker/) shows the raw alarm and HTTP integration.
