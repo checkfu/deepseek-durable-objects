@@ -1,0 +1,15 @@
+{
+	"$schema": "https://unpkg.com/knip@6/schema.json",
+	"entry": [
+		"src/index.ts",
+		"src/DeepSeek.ts",
+		"src/WorkerdTransport.ts",
+		"src/WorkerdBuild.ts",
+		"scripts/*.mjs",
+		"examples/*/worker.{ts,mjs}",
+		"test/fixtures/*.mts"
+	],
+	"project": ["src/**/*.ts", "scripts/**/*.mjs", "examples/**/*.{ts,mjs}", "test/**/*.{ts,mts}"],
+	"ignore": ["dist/**"],
+	"ignoreBinaries": ["check-consumer.mjs"]
+}
