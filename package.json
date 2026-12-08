@@ -47,7 +47,8 @@
 		"format": "oxfmt .",
 		"format:check": "oxfmt --check .",
 		"lint": "oxlint --deny-warnings --report-unused-disable-directives --ignore-pattern 'dist/**' .",
-		"verify": "bun run format:check && bun run lint && bun run build && bun run typecheck && bun run test"
+		"knip": "knip --no-progress",
+		"verify": "bun run format:check && bun run lint && bun run knip && bun run build && bun run typecheck && bun run test"
 	},
 	"devDependencies": {
 		"@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
@@ -67,12 +68,12 @@
 		"@types/node": "26.6.6",
 		"agents": "0.35.0",
 		"eventsource-parser": "3.1.1",
+		"knip": "6.49.0",
 		"miniflare": "5.20261117.0-beta",
 		"oxfmt": "0.79.0",
 		"oxlint": "1.94.0",
 		"rolldown": "1.2.16",
 		"typescript": "7.0.2",
-		"unenv": "2.0.0-rc.24",
 		"vitest": "5.1.1",
 		"wrangler": "4.171.0",
 		"zod": "4.6.6"
