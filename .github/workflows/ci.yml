@@ -83,6 +83,7 @@ jobs:
       - name: Run Harnesses' verify on it
         working-directory: harnesses
         run: |
+          (cd "$RUNNER_TEMP/pack" && sha256sum -c SHA256SUMS && cat SHA256SUMS)
           tarball="$(ls "$RUNNER_TEMP"/pack/*.tgz)"
           jq --tab --arg pin "file:$tarball" '.dependencies["@checkfu/deepseek-durable-objects"] = $pin' package.json > package.next.json
           mv package.next.json package.json
