@@ -186,7 +186,7 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
     readonly fetchUpstream?: typeof fetch;
     /** Prepare per-stream accounting with one active ownership check per turn. */
     readonly modelRequests?: (request: Request, active: () => boolean) => () => DeepSeekRequestObserver;
-    /** @deprecated Use modelRequests to let the runtime own the provider stream. */
+    /** @deprecated Use modelRequests, which takes precedence when both hooks are supplied. */
     readonly recordRequests?: (request: Request, active: () => boolean) => (source: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>;
 }
 export interface DeepSeekSessionOptions<Request extends DeepSeekTurn, Action extends object> extends DeepSeekSessionConfiguration<Request, Action> {

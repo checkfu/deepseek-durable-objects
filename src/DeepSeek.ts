@@ -42,7 +42,7 @@ import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts"
 import { applyToolResult, interruptedModelCalls, parkedModelCalls } from "./ParkedTools.ts"
 import type { ParkedToolResult, ParkedTools } from "./ParkedTools.ts"
 import { durableSessionLog } from "./SessionLog.ts"
-import { withDeepSeekDispatch } from "./WorkerdTransport.ts"
+import { deepSeekDispatchScope } from "./DispatchScope.ts"
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts"
 import { DeepSeekImageAdmissionError } from "./Types.ts"
 import type {
@@ -358,7 +358,17 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		observer: DeepSeekRequestObserver | undefined,
 	) {
 		const iterator = source[Symbol.asyncIterator]()
-		const dispatch: DeepSeekDispatch = observer?.dispatch ?? ((send) => send())
+		const hostScope = deepSeekDispatchScope.getStore()
+		// Older hosts supplied dispatch and fetch through /transport. An explicitly
+		// configured engine owns those choices, even inside another host's scope.
+		const legacyScope =
+			hostScope?.source === "host" &&
+			options.modelRequests === undefined &&
+			options.fetchUpstream === undefined
+				? hostScope
+				: undefined
+		const dispatch: DeepSeekDispatch =
+			observer?.dispatch ?? legacyScope?.dispatch ?? ((send) => send())
 		const fencedDispatch: DeepSeekDispatch =
 			options.tools.recover === undefined
 				? dispatch
@@ -368,14 +378,15 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 						signal?.throwIfAborted()
 						return dispatch(send, signal)
 					}
+		const scope = {
+			source: "engine" as const,
+			provider: legacyScope?.provider ?? provider,
+			dispatch: fencedDispatch,
+			fetchUpstream: options.fetchUpstream ?? legacyScope?.fetchUpstream ?? globalThis.fetch,
+		}
 		try {
 			for (;;) {
-				const next = await withDeepSeekDispatch(
-					provider,
-					fencedDispatch,
-					() => iterator.next(),
-					options.fetchUpstream,
-				)
+				const next = await deepSeekDispatchScope.run(scope, () => iterator.next())
 				if (next.done === true) {
 					return
 				}
@@ -789,7 +800,10 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		const active = () => current?.request === request
 		const openRequestObserver = options.modelRequests?.(request, active)
 		// The legacy transformer uses the public wire shape. Upstream brands do not exist at runtime.
-		const legacy = options.recordRequests?.(request, active) as RecordNativeStream | undefined
+		const legacy =
+			openRequestObserver === undefined
+				? (options.recordRequests?.(request, active) as RecordNativeStream | undefined)
+				: undefined
 		if (beforeDispatch !== undefined && !beforeDispatch()) return
 		current = {
 			request,

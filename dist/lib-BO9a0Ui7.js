@@ -1,4 +1,4 @@
-import { t as createRequire } from "./WorkerdTransport-BXmEKUnT.js";
+import { t as createRequire } from "./WorkerdTransport-BnKt2ApS.js";
 import { Buffer as Buffer$1 } from "node:buffer";
 // \0rolldown/runtime.js
 var __create = Object.create;

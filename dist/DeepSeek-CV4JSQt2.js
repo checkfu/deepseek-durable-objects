@@ -1,5 +1,5 @@
-import { $ as requestImageHandleText, A as LlmAttemptId, B as contentHasImage, C as ToolOutputError, Ct as scopeTarget, D as BlockAssembler, Dt as symbols, E as AssistantStreamAccumulator, Et as getTraceable, F as ReasoningEffortId$1, G as createUserMessage, H as createDeveloperMessage, I as RetryPolicySchema, J as isContextWindowExceededError, K as errorChain, L as ToolCallId, M as LlmRuntime, N as MessageId, O as IMAGE_OFFLOAD_REQUIRED_CODE, Ot as __commonJSMin, P as ProviderRequestId, Q as projectOffloadedImages, R as attributionHeaders, S as ToolNotFoundError, St as scopeOf, T as APP_IDENTITY, Tt as Service, U as createSystemMessage, V as createAssistantMessage, W as createToolResultMessage, X as markAgentLoopRequest, Y as isQuotaExceededError, Z as offloadedImageText, _ as TOOL_ABORTED, _t as AnonymousEntries, a as admitEncodedImages, at as deadline, b as ToolBatchExecutionError, bt as createScope, c as requestImageDimensions, ct as Schema, dt as deepFreeze, et as requiredImageOffload, f as projectToolSchema, ft as snapshotJsonValue, g as APPROVAL_UNAVAILABLE, gt as brandString, h as APPROVAL_REJECTED, ht as brandNumber, i as ImageVariantId, it as MAX_TIMER_DELAY_MS, j as LlmError, k as LlmAdapter, kt as __exportAll, lt as assertNever, m as APPROVAL_ERROR_NAME, n as AttachmentId, nt as textOnlyImageText, o as isImageAdmissionError, ot as idleWatchdog, p as APPROVAL_CANCELLED, q as freezeMessage, r as AttachmentStore, rt as HarnessError, s as longEdgeDimensions, st as timeoutOf, tt as resolveRetryPolicy, u as ToolsService, ut as deepEqualJson, v as TOOL_ABORTED_BEFORE_DISPATCH, vt as NamedEntries, w as validateJsonSchemaValue, wt as Context, y as ToolActivationError, yt as ScopedLayers, z as callConfigEquals } from "./lib-XcTJ3Q4i.js";
-import { a as isJsonObject, d as literal, f as number, h as union, i as decodeJsonObject, l as array, m as string$1, n as fetch, o as parseJsonObject, p as object$1, r as withDeepSeekDispatch, s as createParser, u as custom } from "./WorkerdTransport-BXmEKUnT.js";
+import { $ as requestImageHandleText, A as LlmAttemptId, B as contentHasImage, C as ToolOutputError, Ct as scopeTarget, D as BlockAssembler, Dt as symbols, E as AssistantStreamAccumulator, Et as getTraceable, F as ReasoningEffortId$1, G as createUserMessage, H as createDeveloperMessage, I as RetryPolicySchema, J as isContextWindowExceededError, K as errorChain, L as ToolCallId, M as LlmRuntime, N as MessageId, O as IMAGE_OFFLOAD_REQUIRED_CODE, Ot as __commonJSMin, P as ProviderRequestId, Q as projectOffloadedImages, R as attributionHeaders, S as ToolNotFoundError, St as scopeOf, T as APP_IDENTITY, Tt as Service, U as createSystemMessage, V as createAssistantMessage, W as createToolResultMessage, X as markAgentLoopRequest, Y as isQuotaExceededError, Z as offloadedImageText, _ as TOOL_ABORTED, _t as AnonymousEntries, a as admitEncodedImages, at as deadline, b as ToolBatchExecutionError, bt as createScope, c as requestImageDimensions, ct as Schema, dt as deepFreeze, et as requiredImageOffload, f as projectToolSchema, ft as snapshotJsonValue, g as APPROVAL_UNAVAILABLE, gt as brandString, h as APPROVAL_REJECTED, ht as brandNumber, i as ImageVariantId, it as MAX_TIMER_DELAY_MS, j as LlmError, k as LlmAdapter, kt as __exportAll, lt as assertNever, m as APPROVAL_ERROR_NAME, n as AttachmentId, nt as textOnlyImageText, o as isImageAdmissionError, ot as idleWatchdog, p as APPROVAL_CANCELLED, q as freezeMessage, r as AttachmentStore, rt as HarnessError, s as longEdgeDimensions, st as timeoutOf, tt as resolveRetryPolicy, u as ToolsService, ut as deepEqualJson, v as TOOL_ABORTED_BEFORE_DISPATCH, vt as NamedEntries, w as validateJsonSchemaValue, wt as Context, y as ToolActivationError, yt as ScopedLayers, z as callConfigEquals } from "./lib-BO9a0Ui7.js";
+import { a as decodeJsonObject, c as createParser, d as custom, f as literal, g as union, h as string$1, i as deepSeekDispatchScope, m as object$1, n as fetch, o as isJsonObject, p as number, s as parseJsonObject, u as array } from "./WorkerdTransport-BnKt2ApS.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isPromise } from "node:util/types";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -11373,15 +11373,23 @@ const openDeepSeekSession = async (options) => {
 	});
 	const scopedStream = async function* (source, observer) {
 		const iterator = source[Symbol.asyncIterator]();
-		const dispatch = observer?.dispatch ?? ((send) => send());
+		const hostScope = deepSeekDispatchScope.getStore();
+		const legacyScope = hostScope?.source === "host" && options.modelRequests === void 0 && options.fetchUpstream === void 0 ? hostScope : void 0;
+		const dispatch = observer?.dispatch ?? legacyScope?.dispatch ?? ((send) => send());
 		const fencedDispatch = options.tools.recover === void 0 ? dispatch : async (send, signal) => {
 			await log.flush();
 			signal?.throwIfAborted();
 			return dispatch(send, signal);
 		};
+		const scope = {
+			source: "engine",
+			provider: legacyScope?.provider ?? provider,
+			dispatch: fencedDispatch,
+			fetchUpstream: options.fetchUpstream ?? legacyScope?.fetchUpstream ?? globalThis.fetch
+		};
 		try {
 			for (;;) {
-				const next = await withDeepSeekDispatch(provider, fencedDispatch, () => iterator.next(), options.fetchUpstream);
+				const next = await deepSeekDispatchScope.run(scope, () => iterator.next());
 				if (next.done === true) return;
 				await observer?.onChunk(next.value);
 				yield next.value;
@@ -11742,7 +11750,7 @@ const openDeepSeekSession = async (options) => {
 	const wake = async (handle, request, segment, message, beforeDispatch) => {
 		const active = () => current?.request === request;
 		const openRequestObserver = options.modelRequests?.(request, active);
-		const legacy = options.recordRequests?.(request, active);
+		const legacy = openRequestObserver === void 0 ? options.recordRequests?.(request, active) : void 0;
 		if (beforeDispatch !== void 0 && !beforeDispatch()) return;
 		current = {
 			request,
