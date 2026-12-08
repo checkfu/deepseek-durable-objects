@@ -8,7 +8,6 @@ import {
 } from "@checkfu/deepseek-durable-objects"
 import { openDeepSeekSession as engine } from "@checkfu/deepseek-durable-objects/engine"
 import { withDeepSeekDispatch } from "@checkfu/deepseek-durable-objects/transport"
-import { deepSeekWorkerdBuild } from "@checkfu/deepseek-durable-objects/workerd"
 
 const start: typeof openDeepSeekSession = engine
 interface HostOptions extends DeepSeekSessionOptions<DeepSeekTurn, { approvalId: string }> {
@@ -33,4 +32,4 @@ const open = (storage: DeepSeekStorage, first: DeepSeekTurn) =>
 		baseUrl: null,
 	})
 
-export { deepSeekWorkerdBuild, host, hostAlarm, open, text, usage, withDeepSeekDispatch }
+export { host, hostAlarm, open, text, usage, withDeepSeekDispatch }

@@ -11800,14 +11800,13 @@ const openDeepSeekSession = async (options) => {
 	const wake = async (handle, request, segment, message, beforeDispatch) => {
 		const active = () => current?.request === request;
 		const openRequestObserver = options.modelRequests?.(request, active);
-		const legacy = openRequestObserver === void 0 ? options.recordRequests?.(request, active) : void 0;
 		if (beforeDispatch !== void 0 && !beforeDispatch()) return;
 		current = {
 			request,
 			handle,
 			start: segment.start,
 			toolSequences: /* @__PURE__ */ new Map(),
-			recordStream: legacy === void 0 ? (chunks) => scopedStream(chunks, openRequestObserver?.()) : (chunks) => scopedStream(legacy(chunks), void 0)
+			recordStream: (chunks) => scopedStream(chunks, openRequestObserver?.())
 		};
 		try {
 			handle.agent.followup(message);
