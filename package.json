@@ -46,7 +46,8 @@
 		"test": "vitest run --pool=threads --no-allowOnly",
 		"format": "oxfmt .",
 		"format:check": "oxfmt --check .",
-		"verify": "bun run format:check && bun run build && bun run typecheck && bun run test"
+		"lint": "oxlint --deny-warnings --report-unused-disable-directives --ignore-pattern 'dist/**' .",
+		"verify": "bun run format:check && bun run lint && bun run build && bun run typecheck && bun run test"
 	},
 	"devDependencies": {
 		"@alchemy.run/cloudflare-runtime": "2.0.0-beta.87",
@@ -68,6 +69,7 @@
 		"eventsource-parser": "3.1.1",
 		"miniflare": "5.20261117.0-beta",
 		"oxfmt": "0.79.0",
+		"oxlint": "1.94.0",
 		"rolldown": "1.2.16",
 		"typescript": "7.0.2",
 		"unenv": "2.0.0-rc.24",
