@@ -3,6 +3,22 @@ import type { JsonObject } from "./Json.ts"
 import type { DeepSeekStorage } from "./Storage.ts"
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts"
 
+export interface DeepSeekNativeToolEvent {
+	readonly callId: string
+	readonly name: string
+	readonly arguments: JsonObject
+	readonly output: string
+	readonly isError: boolean
+}
+
+export interface DeepSeekNativeToolsPlugin {
+	readonly mount: (
+		host: unknown,
+		options: { readonly hasAttachments: boolean },
+	) => Promise<{ readonly nativeToolNames: ReadonlySet<string> }>
+	readonly onNativeToolCall?: (event: DeepSeekNativeToolEvent) => void | Promise<void>
+}
+
 export const deepSeekImageMediaTypes = [
 	"image/png",
 	"image/jpeg",
@@ -172,6 +188,8 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
 	readonly publishedSeed?: ReadonlyArray<TranscriptTurn>
 	readonly systemInstructions?: string
 	readonly waitingForTool?: string
+	/** Optional native DeepSeek tool bundle created via `@checkfu/deepseek-durable-objects/native-tools`. */
+	readonly nativeTools?: DeepSeekNativeToolsPlugin
 	readonly tools: {
 		readonly list: (request: Request, signal: AbortSignal) => Promise<ReadonlyArray<DeepSeekTool>>
 		readonly call: (

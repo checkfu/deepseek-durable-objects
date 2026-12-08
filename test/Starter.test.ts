@@ -47,7 +47,7 @@ const install = async (root: string, consumer: string) => {
 		["pm", "pack", "--ignore-scripts", "--quiet", "--destination", consumer],
 		{ cwd: root, encoding: "utf8" },
 	).trim()
-	expect((await stat(tarball)).size).toBeLessThanOrEqual(300 * 1024)
+	expect((await stat(tarball)).size).toBeLessThanOrEqual(550 * 1024)
 	execFileSync(
 		"npm",
 		[

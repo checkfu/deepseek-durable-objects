@@ -3,6 +3,7 @@
 	"entry": [
 		"src/index.ts",
 		"src/DeepSeek.ts",
+		"src/NativeTools.ts",
 		"src/WorkerdTransport.ts",
 		"src/WorkerdBuild.ts",
 		"scripts/*.mjs",

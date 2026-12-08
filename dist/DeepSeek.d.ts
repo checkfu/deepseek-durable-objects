@@ -3,7 +3,7 @@ import type { DeepSeekAlarmFreeSessionOptions, DeepSeekSessionOptions, DeepSeekT
 export type { StreamChunk } from "./StreamChunk.ts";
 export { DeepSeekImageAdmissionError };
 export type { DeepSeekStorage } from "./Storage.ts";
-export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekImageInput, DeepSeekImagesBinding, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage, } from "./Types.ts";
+export type { DeepSeekAlarmFreeSessionOptions, DeepSeekFailure, DeepSeekImageInput, DeepSeekImagesBinding, DeepSeekNativeToolEvent, DeepSeekNativeToolsPlugin, DeepSeekReasoningEffort, DeepSeekRequestObserver, DeepSeekSessionOptions, DeepSeekTool, DeepSeekToolCall, DeepSeekToolOutcome, DeepSeekTurn, DeepSeekTurnOutcome, Usage, } from "./Types.ts";
 export declare class DeepSeekBusy extends Error {
     readonly name = "DeepSeekBusy";
     constructor();

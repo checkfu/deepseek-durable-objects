@@ -5894,4 +5894,4 @@ const fetch = async (input, init) => {
 		return openRouter ? openRouterMessagesResponse(response) : response;
 	}, init?.signal ?? request?.signal);
 };
-export { isJsonObject as a, array as c, number as d, object as f, decodeJsonObject as i, custom as l, union as m, fetch as n, parseJsonObject as o, string as p, withDeepSeekDispatch as r, createParser as s, createRequire as t, literal as u };
+export { isJsonObject as a, _null as c, literal as d, number as f, union as h, decodeJsonObject as i, array as l, string as m, fetch as n, parseJsonObject as o, object as p, withDeepSeekDispatch as r, createParser as s, createRequire as t, custom as u };

@@ -30,6 +30,10 @@
 			"types": "./dist/index.d.ts",
 			"default": "./dist/index.js"
 		},
+		"./native-tools": {
+			"types": "./dist/NativeTools.d.ts",
+			"default": "./dist/NativeTools.js"
+		},
 		"./transport": {
 			"types": "./dist/WorkerdTransport.d.ts",
 			"default": "./dist/WorkerdTransport.js"
@@ -57,14 +61,25 @@
 		"@deepseek-ai/dsh-agent": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-fs": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-fs-patch": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-llm": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-llm-deepseek": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-session": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-session-persistence": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-shell": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-skill": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tool-bash": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tool-fs": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tool-skill": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tool-todo": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-tool-web": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-web": "0.2.2-rc.5",
+		"@deepseek-ai/dsh-working-directory": "0.2.2-rc.5",
 		"@types/node": "26.6.6",
 		"agents": "0.35.0",
 		"eventsource-parser": "3.1.1",
