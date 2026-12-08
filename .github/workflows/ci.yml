@@ -49,7 +49,6 @@ jobs:
           [[ "$GITHUB_REF_NAME" == "v$(node -p "require('./package.json').version")" ]]
           git merge-base --is-ancestor HEAD origin/main
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: github.ref_type == 'tag'
         with:
           name: verified-package
           path: ${{ runner.temp }}/package/
