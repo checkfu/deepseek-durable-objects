@@ -82,6 +82,7 @@
 		"@types/node": "26.6.6",
 		"agents": "0.35.0",
 		"eventsource-parser": "3.1.1",
+		"fast-check": "4.9.0",
 		"knip": "6.49.0",
 		"miniflare": "5.20261117.0-beta",
 		"oxfmt": "0.79.0",
