@@ -584,3 +584,55 @@ it("can refuse new work while a visible tool call is parked", async () => {
   expect(await runtime.settle(bypass, signal)).toMatchObject({ kind: "finished", text: "Second turn." });
   expect(requests).toBe(2);
 });
+
+it("applies updated per-turn system prompts when session system is not pinned", async () => {
+  const storage = memoryStorage();
+  const bodies: Array<string> = [];
+  const first: DeepSeekTurn = {
+    ...firstTurn,
+    operationId: "turn-1",
+    system: "First turn system policy.",
+    text: "Hello first.",
+  };
+  const runtime = await openDeepSeekSession({
+    storage,
+    sessionId: "per-turn-system",
+    first,
+    apiKey: "fixture",
+    baseUrl: "https://provider.invalid",
+    recoveryAlarm: false,
+    fetchUpstream: async (_input, init) => {
+      bodies.push(typeof init?.body === "string" ? init.body : await new Response(init?.body).text());
+      return scriptedMessage(bodies.length, { text: `Reply ${bodies.length}.` });
+    },
+    tools: noTools,
+  });
+  const signal = AbortSignal.timeout(10_000);
+  await runtime.submit(first, signal);
+  expect(await runtime.settle(first, signal)).toMatchObject({ kind: "finished", text: "Reply 1." });
+
+  const second: DeepSeekTurn = {
+    ...first,
+    operationId: "turn-2",
+    system: "Second turn system policy.",
+    text: "Hello second.",
+  };
+  await runtime.submit(second, signal);
+  expect(await runtime.settle(second, signal)).toMatchObject({ kind: "finished", text: "Reply 2." });
+
+  const third: DeepSeekTurn = {
+    ...first,
+    operationId: "turn-3",
+    system: null,
+    text: "Hello third.",
+  };
+  await runtime.submit(third, signal);
+  expect(await runtime.settle(third, signal)).toMatchObject({ kind: "finished", text: "Reply 3." });
+
+  expect(bodies).toHaveLength(3);
+  expect(bodies[0]).toContain("First turn system policy.");
+  expect(bodies[1]).toContain("Second turn system policy.");
+  expect(bodies[1]).not.toContain("First turn system policy.");
+  expect(bodies[2]).not.toContain("First turn system policy.");
+  expect(bodies[2]).not.toContain("Second turn system policy.");
+});

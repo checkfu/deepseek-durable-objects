@@ -186,7 +186,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
   const { storage } = options;
   const provider = options.provider ?? options.first.provider;
   const model = options.model ?? options.first.modelId;
-  const system = options.system === undefined ? options.first.system : options.system;
+  const defaultSystem = options.system === undefined ? options.first.system : options.system;
   const maxTokens = options.maxTokens ?? 8192;
   const contextWindow = options.contextWindow ?? 1_000_000;
   if (!Number.isSafeInteger(maxTokens) || maxTokens <= 0 ||
@@ -395,14 +395,18 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
       order: 0,
       interpolate: false,
       complete: true,
-      text: () =>
-        [
-          system ?? "",
+      text: () => {
+        const turnSystem = options.system === undefined
+          ? (current === undefined ? defaultSystem : current.request.system)
+          : options.system;
+        return [
+          turnSystem ?? "",
           current?.request.systemContext ?? "",
           options.systemInstructions ?? "",
         ]
           .filter(Boolean)
-          .join("\n\n"),
+          .join("\n\n");
+      },
     });
   };
   const imageToolFailure = (text: string, notice: string): ParkedToolResult => ({
