@@ -35,13 +35,14 @@ import {
 	latestSegment,
 	omitUnpublishedTurns,
 	operationEvents,
+	operationKey,
 	operationStart,
 	segmentEvents,
 } from "./History.ts"
 import type { DeepSeekOperation, DeepSeekSegment } from "./History.ts"
 import { applyToolResult, interruptedModelCalls, parkedModelCalls } from "./ParkedTools.ts"
 import type { ParkedToolResult, ParkedTools } from "./ParkedTools.ts"
-import { durableSessionLog } from "./SessionLog.ts"
+import { durableSessionLog, readForkOmissions } from "./SessionLog.ts"
 import { deepSeekDispatchScope } from "./DispatchScope.ts"
 import type { DeepSeekDispatch } from "./WorkerdTransport.ts"
 import { DeepSeekImageAdmissionError } from "./Types.ts"
@@ -79,7 +80,6 @@ export type {
 	Usage,
 } from "./Types.ts"
 
-const operationKey = (operationId: string) => `dsh-operation:${operationId}`
 const parkedPrefix = "dsh-parked:"
 const parkedKey = (operationId: string) => parkedPrefix + operationId
 
@@ -1122,10 +1122,11 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 						content = [...(request.text === "" ? [] : [text]), ...admitted]
 					}
 					const message = createUserMessage({ content, source: { kind: "user" } })
-					const unpublished = request.unpublishedOperationIds.flatMap((operationId) => {
+					const hiddenOperations = request.unpublishedOperationIds.flatMap((operationId) => {
 						const old = readOperation(operationId)
 						return old === undefined ? [] : [old]
 					})
+					const unpublished = [...readForkOmissions(storage, id), ...hiddenOperations]
 					const offset = unpublished.reduce<number>((earliest, old) => {
 						return Math.min(earliest, operationStart(old))
 					}, handle.agent.session.seq)

@@ -31,7 +31,14 @@ export class Agent extends DurableObject {
 								? () => true
 								: true,
 					replay: this.env.REPLAY_SAFE ? "safe" : "unsafe",
-					execute: async (_input, { signal }) => {
+					execute: async (_input, { signal, sessionId, invocationId, toolCallId }) => {
+						if (sessionId !== undefined) {
+							const calls = this.ctx.storage.kv.get("fixture:named-executions") ?? []
+							this.ctx.storage.kv.put("fixture:named-executions", [
+								...calls,
+								{ sessionId, invocationId, toolCallId },
+							])
+						}
 						const key = `fixture:${name}`
 						this.ctx.storage.kv.put(key, (this.ctx.storage.kv.get(key) ?? 0) + 1)
 						if (this.env.CRASH_TOOL === name) {
@@ -55,28 +62,38 @@ export class Agent extends DurableObject {
 	watches = new Map()
 
 	async onRequest(request) {
-		const [, method, id] = new URL(request.url).pathname.split("/")
+		const url = new URL(request.url)
+		const [, method, id] = url.pathname.split("/")
+		const harness = this.harness.session(url.searchParams.get("named") ?? undefined)
 		switch (method) {
+			case "create":
+				return Response.json({ id: (await this.harness.sessions.create()).id })
+			case "fork":
+				return Response.json({ id: (await this.harness.sessions.fork(harness.id)).id })
+			case "list":
+				return Response.json(await this.harness.sessions.list())
 			case "submit":
-				return Response.json(await this.harness.submit(await request.json(), { operationId: id }))
+				return Response.json(await harness.submit(await request.json(), { operationId: id }))
 			case "wait":
-				return Response.json(await this.harness.wait(id, request.signal))
+				return Response.json(await harness.wait(id, request.signal))
 			case "approvals":
-				return Response.json(await this.harness.pendingApprovals())
+				return Response.json(await harness.pendingApprovals())
 			case "abort":
-				return Response.json(await this.harness.abort(id))
+				return Response.json(await harness.abort(id))
 			case "reset":
-				await this.harness.reset(await request.json())
+				await harness.reset(await request.json())
 				return Response.json(true)
+			case "named-executions":
+				return Response.json(this.ctx.storage.kv.get("fixture:named-executions") ?? [])
 			case "stats":
 				return Response.json({
-					pending: await this.harness.pending(),
+					pending: await harness.pending(),
 					refunds: this.ctx.storage.kv.get("fixture:refund") ?? 0,
 					reviews: this.ctx.storage.kv.get("fixture:review") ?? 0,
 					alarm: await this.ctx.storage.getAlarm(),
 				})
 			case "watch-open": {
-				const watch = await this.harness.watch()
+				const watch = await harness.watch()
 				const events = []
 				this.watches.set(id, { watch, events })
 				watch.start(async (batch) => {
@@ -97,7 +114,7 @@ export class Agent extends DurableObject {
 				return Response.json(events)
 			}
 			case "transcript": {
-				const watch = await this.harness.watch()
+				const watch = await harness.watch()
 				await watch.stop()
 				return Response.json(watch.state.messages)
 			}
