@@ -801,3 +801,283 @@ it("never reissues a model request or either tool when overlapping calls are int
 		{ PARALLEL_TOOL_CASE: "crash" },
 	)
 }, 70_000)
+
+it("keeps named sessions, reused operation IDs, and reset state independent across restart", async () => {
+	await withHarness(
+		(body) => {
+			const prompt = ["Alpha only", "Beta only", "After reset"].find((marker) =>
+				body.includes(marker),
+			)
+			expect(prompt).toBeDefined()
+			return { text: prompt + " reply" }
+		},
+		async ({ request, restart, upstream }) => {
+			const alpha = (await request("create", {})) as { id: string }
+			const beta = (await request("create", {})) as { id: string }
+			expect(alpha.id).not.toBe("")
+			expect(beta.id).not.toBe(alpha.id)
+			const call = (session: { id: string }, path: string, body?: string) =>
+				request(path + "?named=" + encodeURIComponent(session.id), body)
+			expect(await call(alpha, "submit/shared", "Alpha only")).toMatchObject({
+				session: alpha.id,
+				accepted: true,
+			})
+			expect(await call(beta, "submit/shared", "Beta only")).toMatchObject({
+				session: beta.id,
+				accepted: true,
+			})
+			expect(await call(alpha, "wait/shared")).toMatchObject({
+				status: "done",
+				text: "Alpha only reply",
+			})
+			expect(await call(beta, "wait/shared")).toMatchObject({
+				status: "done",
+				text: "Beta only reply",
+			})
+			await restart()
+			expect(await request("list")).toEqual(
+				expect.arrayContaining([
+					{ id: "", busy: false },
+					{ id: alpha.id, busy: false },
+					{ id: beta.id, busy: false },
+				]),
+			)
+			expect(await call(alpha, "submit/shared", "Duplicate")).toMatchObject({ accepted: false })
+			await call(alpha, "reset", "Fresh handoff")
+			await call(alpha, "submit/fresh", "After reset")
+			expect(await call(alpha, "wait/fresh")).toMatchObject({
+				status: "done",
+				text: "After reset reply",
+			})
+			expect(await call(beta, "wait/shared")).toMatchObject({
+				status: "done",
+				text: "Beta only reply",
+			})
+			expect(await call(beta, "transcript")).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ role: "user", parts: [{ type: "text", text: "Beta only" }] }),
+				]),
+			)
+			expect(upstream).toHaveLength(3)
+			expect(upstream[2]).toContain("Fresh handoff")
+			expect(upstream[2]).not.toContain("Alpha only")
+			expect(upstream[2]).not.toContain("Beta only")
+		},
+	)
+}, 30_000)
+
+it("keeps reused vendor tool IDs and approval receipts scoped to their named session", async () => {
+	await withHarness(
+		(body) =>
+			body.includes("refund was executed.") ? { text: "Refund complete." } : { tool: "refund" },
+		async ({ request, restart, upstream }) => {
+			const alpha = (await request("create", {})) as { id: string }
+			const beta = (await request("create", {})) as { id: string }
+			const call = (session: { id: string }, path: string, body?: string | object) =>
+				request(path + "?named=" + encodeURIComponent(session.id), body)
+			await call(alpha, "submit/shared", "Refund alpha.")
+			await call(beta, "submit/shared", "Refund beta.")
+			expect(await call(alpha, "wait/shared")).toMatchObject({ reason: "awaiting_approval" })
+			expect(await call(beta, "wait/shared")).toMatchObject({ reason: "awaiting_approval" })
+			await restart()
+			const [alphaApproval] = (await call(alpha, "approvals")) as Approval[]
+			const [betaApproval] = (await call(beta, "approvals")) as Approval[]
+			expect(alphaApproval?.approvalId).not.toEqual(betaApproval?.approvalId)
+			await call(beta, "submit/stale", approval(alphaApproval!))
+			expect(await call(beta, "wait/stale")).toMatchObject({
+				status: "unanswered",
+				reason: "no_pending_approval",
+			})
+			expect(upstream).toHaveLength(2)
+			expect(await request("stats")).toMatchObject({ refunds: 0 })
+			await call(beta, "submit/approve", approval(betaApproval!))
+			expect(await call(beta, "wait/approve")).toMatchObject({
+				status: "done",
+				text: "Refund complete.",
+			})
+			expect(await call(alpha, "approvals")).toEqual([alphaApproval])
+			await call(alpha, "submit/approve", approval(alphaApproval!))
+			expect(await call(alpha, "wait/approve")).toMatchObject({
+				status: "done",
+				text: "Refund complete.",
+			})
+			expect(await request("stats")).toMatchObject({ refunds: 2 })
+			expect(await request("named-executions")).toEqual([
+				{
+					sessionId: beta.id,
+					invocationId: betaApproval?.approvalId,
+					toolCallId: "toolu_confirmation",
+				},
+				{
+					sessionId: alpha.id,
+					invocationId: alphaApproval?.approvalId,
+					toolCallId: "toolu_confirmation",
+				},
+			])
+			expect(upstream).toHaveLength(4)
+			expect(upstream[2]).toContain("Refund beta.")
+			expect(upstream[2]).not.toContain("Refund alpha.")
+			expect(upstream[3]).toContain("Refund alpha.")
+			expect(upstream[3]).not.toContain("Refund beta.")
+		},
+	)
+}, 30_000)
+
+it("forks the native tool history without inheriting executable operations", async () => {
+	await withHarness(
+		(body, index) => {
+			if (index === 1) return { tool: "refund" }
+			if (index === 2) return { text: "Refund complete." }
+			expect(body).toContain("Refund the parent order.")
+			expect(body).toContain("refund was executed.")
+			expect(body).toContain("toolu_confirmation")
+			expect(body).toContain("Read the fork.")
+			return { text: "Fork sees the refund." }
+		},
+		async ({ request, restart, upstream }) => {
+			await request("submit/original", "Refund the parent order.")
+			expect(await request("wait/original")).toMatchObject({ reason: "awaiting_approval" })
+			const [call] = (await request("approvals")) as Approval[]
+			await request("submit/approval", approval(call!))
+			expect(await request("wait/approval")).toMatchObject({ status: "done" })
+
+			const fork = (await request("fork", {})) as { id: string }
+			const child = (path: string, body?: object) =>
+				request(path + "?named=" + encodeURIComponent(fork.id), body)
+			await restart()
+			expect(await request("list")).toEqual(
+				expect.arrayContaining([{ id: fork.id, parent: "", busy: false }]),
+			)
+			expect(await child("wait/original")).toMatchObject({
+				status: "unanswered",
+				reason: "not_found",
+			})
+			expect(await child("approvals")).toEqual([])
+			expect(await child("transcript")).toEqual(await request("transcript"))
+
+			await child("submit/original", {
+				messageId: "branch-request",
+				parts: [{ type: "text", text: "Read the fork." }],
+			})
+			expect(await child("wait/original")).toMatchObject({
+				status: "done",
+				text: "Fork sees the refund.",
+			})
+			expect(await request("wait/original")).toMatchObject({ reason: "awaiting_approval" })
+			expect(await request("stats")).toMatchObject({ refunds: 1 })
+			expect(upstream).toHaveLength(3)
+		},
+	)
+}, 30_000)
+
+it("forks a parked session without publishing or executing its unfinished tool call", async () => {
+	await withHarness(
+		(body, index) => {
+			if (index === 1) return { tool: "refund" }
+			if (index === 2) {
+				expect(body).not.toContain("Private unfinished refund.")
+				expect(body).not.toContain("toolu_confirmation")
+				expect(body).toContain("Child continues safely.")
+				return { text: "Child is independent." }
+			}
+			expect(body).toContain("refund was executed.")
+			return { text: "Parent finished." }
+		},
+		async ({ request, upstream }) => {
+			await request("submit/pending", "Private unfinished refund.")
+			expect(await request("wait/pending")).toMatchObject({ reason: "awaiting_approval" })
+			const queued = {
+				messageId: "unique-queued",
+				parts: [{ type: "text", text: "Queued input." }],
+			}
+			await request("submit/queued", queued)
+			await expect(request("submit/duplicate", queued)).rejects.toThrow()
+			expect(await request("abort/queued")).toBe(true)
+			const [pending] = (await request("approvals")) as Approval[]
+
+			const fork = (await request("fork", {})) as { id: string }
+			expect(await request("approvals?named=" + fork.id)).toEqual([])
+			expect(await request("transcript?named=" + fork.id)).toEqual([])
+			await request("submit/child?named=" + fork.id, "Child continues safely.")
+			expect(await request("wait/child?named=" + fork.id)).toMatchObject({
+				status: "done",
+				text: "Child is independent.",
+			})
+			expect(await request("approvals")).toEqual([pending])
+			expect(await request("stats")).toMatchObject({ refunds: 0 })
+
+			await request("submit/approve", approval(pending!))
+			expect(await request("wait/approve")).toMatchObject({
+				status: "done",
+				text: "Parent finished.",
+			})
+			expect(await request("stats")).toMatchObject({ refunds: 1 })
+			expect(upstream).toHaveLength(3)
+		},
+	)
+}, 30_000)
+
+it("recovers the exact named job after an isolate loss without repeating its model request", async () => {
+	const release = Promise.withResolvers<void>()
+	const marker = "Unfinished named reply."
+	try {
+		await withHarness(
+			(body, count) =>
+				body.includes("Crash this named turn.")
+					? holdReply(count, marker, release.promise)
+					: { text: "Independent reply." },
+			async ({ request, restart, upstream }) => {
+				const alpha = (await request("create", {})) as { id: string }
+				const beta = (await request("create", {})) as { id: string }
+				const alphaRoute = "?named=" + alpha.id
+				const betaRoute = "?named=" + beta.id
+				await request("watch-open/held" + alphaRoute)
+				await request("submit/shared" + alphaRoute, "Crash this named turn.")
+				await expect
+					.poll(() => request("watch-events/held" + alphaRoute))
+					.toContainEqual({
+						type: "chunk",
+						chunk: { type: "text-delta", id: "0", delta: marker },
+					})
+				await request("submit/shared" + betaRoute, "Finish the sibling.")
+				expect(await request("wait/shared" + betaRoute)).toMatchObject({
+					status: "done",
+					text: "Independent reply.",
+				})
+				await expect(request("crash")).rejects.toThrow()
+				release.resolve()
+				await restart()
+				expect(await request("wait/shared" + alphaRoute)).toMatchObject({
+					status: "unanswered",
+					reason: "interrupted",
+					cause: "restarted",
+				})
+				expect(await request("wait/shared" + betaRoute)).toMatchObject({ status: "done" })
+				expect(upstream).toHaveLength(2)
+				await request("submit/follow-up" + alphaRoute, "Continue after recovery.")
+				expect(await request("wait/follow-up" + alphaRoute)).toMatchObject({ status: "done" })
+				expect(upstream).toHaveLength(3)
+			},
+		)
+	} finally {
+		release.resolve()
+	}
+}, 90_000)
+
+it("retains the source provider fence when forking after a configured route change", async () => {
+	await withHarness(
+		() => ({ text: "Saved on the original route." }),
+		async ({ request, restart, upstream }) => {
+			await request("submit/first", "Keep this on the original route.")
+			expect(await request("wait/first")).toMatchObject({ status: "done" })
+			await restart({ PROVIDER: "openrouter" })
+			const { id } = (await request("fork", {})) as { id: string }
+			await request("submit/new?named=" + id, "Continue after the route change.")
+			expect(await request("wait/new?named=" + id)).toMatchObject({
+				status: "unanswered",
+				reason: "reset_required",
+			})
+			expect(upstream).toHaveLength(1)
+		},
+	)
+}, 30_000)

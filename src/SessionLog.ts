@@ -1,5 +1,5 @@
 import type { Context } from "@deepseek-ai/cordis"
-import { SessionLogOffset } from "@deepseek-ai/dsh-session"
+import { buildForkSeed, SessionLogOffset } from "@deepseek-ai/dsh-session"
 import type { SessionEvent, SessionHeader, SessionId } from "@deepseek-ai/dsh-session"
 import {
 	SessionAlreadyExistsError,
@@ -15,9 +15,18 @@ import {
 } from "@deepseek-ai/dsh-session-persistence"
 import type { SessionAccess, SessionHandle } from "@deepseek-ai/dsh-session-persistence"
 
+import { operationKey } from "./History.ts"
+import type { DeepSeekOperation } from "./History.ts"
 import type { DeepSeekStorage } from "./Storage.ts"
 
-type LogHead = { readonly header: SessionHeader; readonly next: number }
+type LogStorage = Omit<DeepSeekStorage, "setAlarm">
+type LogHead = {
+	readonly header: SessionHeader
+	readonly next: number
+	readonly inheritedEventCount?: SessionLogOffset
+	readonly forkOmissions?: readonly DeepSeekOperation[]
+}
+type LogIdentity = { readonly storage: LogStorage; readonly id: SessionId }
 
 const key = (id: SessionId) => `dsh-log:${id}`
 const eventKey = (id: SessionId, index: number) => `dsh-event:${id}:${index}`
@@ -26,6 +35,55 @@ const stat = (head: LogHead) => ({
 	revision: SessionPersistenceRevision(String(head.next)),
 	eventCount: head.next,
 })
+
+const readEvents = (storage: LogStorage, id: SessionId, offset: number, end: number) => {
+	const events: SessionEvent[] = []
+	for (let index = offset; index < end; index++) {
+		const event = storage.kv.get<SessionEvent>(eventKey(id, index))
+		if (event === undefined) throw new Error("DeepSeek session log has a gap.")
+		events.push(event)
+	}
+	return events
+}
+
+export const readForkOmissions = (storage: LogStorage, id: SessionId) =>
+	storage.kv.get<LogHead>(key(id))?.forkOmissions ?? []
+
+/** Called inside the host transaction that publishes the new session. */
+export const forkSessionLog = (
+	source: LogIdentity,
+	target: LogIdentity,
+	unpublishedOperationIds: ReadonlySet<string>,
+) => {
+	const head = source.storage.kv.get<LogHead>(key(source.id))
+	if (head === undefined || head.next === 0) return
+	if (target.storage.kv.get<LogHead>(key(target.id)) !== undefined) {
+		throw new SessionAlreadyExistsError(target.id)
+	}
+	const history = readEvents(source.storage, source.id, 0, head.next)
+	const last = history.at(-1)
+	if (last === undefined) return
+	const events = materializeAppendBatch(buildForkSeed(history, last.seq))
+	assertContiguous(target.id, events, 0)
+	const header = materializeCreateHeader({
+		...head.header,
+		id: target.id,
+		createdAt: Date.now(),
+		isSeeded: true,
+	})
+	const omissions = [...(head.forkOmissions ?? [])]
+	for (const id of unpublishedOperationIds) {
+		const operation = source.storage.kv.get<DeepSeekOperation>(operationKey(id))
+		if (operation !== undefined) omissions.push(operation)
+	}
+	for (const event of events) target.storage.kv.put(eventKey(target.id, event.seq), event)
+	target.storage.kv.put(key(target.id), {
+		header,
+		next: events.length,
+		inheritedEventCount: SessionLogOffset(head.next),
+		...(omissions.length === 0 ? {} : { forkOmissions: omissions }),
+	} satisfies LogHead)
+}
 
 export const durableSessionLog = (
 	storage: Omit<DeepSeekStorage, "setAlarm">,
@@ -44,7 +102,7 @@ export const durableSessionLog = (
 			for (const event of batch) {
 				storage.kv.put(eventKey(id, event.seq), event)
 			}
-			storage.kv.put(key(id), { header: head.header, next: head.next + batch.length })
+			storage.kv.put(key(id), { ...head, next: head.next + batch.length })
 		})
 	}
 	const flush = async () => {
@@ -53,7 +111,8 @@ export const durableSessionLog = (
 		}
 		await storage.sync()
 	}
-	const open = (header: SessionHeader, access: SessionAccess): SessionHandle => {
+	const open = (head: LogHead, access: SessionAccess): SessionHandle => {
+		const { header } = head
 		const id = header.id
 		if (access === "write") {
 			if (owners.has(id)) {
@@ -82,7 +141,7 @@ export const durableSessionLog = (
 			id,
 			header,
 			access,
-			inheritedEventCount: SessionLogOffset(0),
+			inheritedEventCount: head.inheritedEventCount ?? SessionLogOffset(0),
 			read: async (offset = 0, length = -1, options) => {
 				check("read", options?.signal)
 				const head = readHead(id)
@@ -90,15 +149,7 @@ export const durableSessionLog = (
 					throw new SessionPersistenceNotFoundError(id)
 				}
 				const end = length === -1 ? head.next : Math.min(head.next, offset + length)
-				const events: Array<SessionEvent> = []
-				for (let index = offset; index < end; index++) {
-					const event = storage.kv.get<SessionEvent>(eventKey(id, index))
-					if (event === undefined) {
-						throw new Error("DeepSeek session log has a gap.")
-					}
-					events.push(event)
-				}
-				return { events, eventState: "detached" }
+				return { events: readEvents(storage, id, offset, end), eventState: "detached" }
 			},
 			append: async (events, options) => {
 				check("append", options?.signal)
@@ -137,8 +188,9 @@ export const durableSessionLog = (
 				throw new SessionAlreadyExistsError(header.id)
 			}
 			const copy = materializeCreateHeader(header)
-			storage.kv.put(key(copy.id), { header: copy, next: 0 })
-			return open(copy, "write")
+			const head = { header: copy, next: 0 }
+			storage.kv.put(key(copy.id), head)
+			return open(head, "write")
 		}
 		async open(
 			id: SessionId,
@@ -150,7 +202,7 @@ export const durableSessionLog = (
 			if (head === undefined) {
 				throw new SessionPersistenceNotFoundError(id)
 			}
-			return open(head.header, access)
+			return open(head, access)
 		}
 		async flush() {
 			await flush()

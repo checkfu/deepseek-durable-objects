@@ -10876,6 +10876,7 @@ var DurableImages = class extends AttachmentStore {
 	}
 };
 // src/History.ts
+const operationKey = (operationId) => `dsh-operation:${operationId}`;
 const latestSegment = (operation) => typeof operation === "number" ? operation : operation.continuations?.at(-1) ?? operation;
 const operationStart = (operation) => typeof operation === "number" ? operation : operation.start;
 const segmentEvents = (events, offset, operation) => {
@@ -11011,6 +11012,45 @@ const stat = (head) => ({
 	revision: SessionPersistenceRevision(String(head.next)),
 	eventCount: head.next
 });
+const readEvents = (storage, id, offset, end) => {
+	const events = [];
+	for (let index = offset; index < end; index++) {
+		const event = storage.kv.get(eventKey(id, index));
+		if (event === void 0) throw new Error("DeepSeek session log has a gap.");
+		events.push(event);
+	}
+	return events;
+};
+const readForkOmissions = (storage, id) => storage.kv.get(key(id))?.forkOmissions ?? [];
+/** Called inside the host transaction that publishes the new session. */
+const forkSessionLog = (source, target, unpublishedOperationIds) => {
+	const head = source.storage.kv.get(key(source.id));
+	if (head === void 0 || head.next === 0) return;
+	if (target.storage.kv.get(key(target.id)) !== void 0) throw new SessionAlreadyExistsError(target.id);
+	const history = readEvents(source.storage, source.id, 0, head.next);
+	const last = history.at(-1);
+	if (last === void 0) return;
+	const events = materializeAppendBatch(buildForkSeed(history, last.seq));
+	assertContiguous(target.id, events, 0);
+	const header = materializeCreateHeader({
+		...head.header,
+		id: target.id,
+		createdAt: Date.now(),
+		isSeeded: true
+	});
+	const omissions = [...head.forkOmissions ?? []];
+	for (const id of unpublishedOperationIds) {
+		const operation = source.storage.kv.get(operationKey(id));
+		if (operation !== void 0) omissions.push(operation);
+	}
+	for (const event of events) target.storage.kv.put(eventKey(target.id, event.seq), event);
+	target.storage.kv.put(key(target.id), {
+		header,
+		next: events.length,
+		inheritedEventCount: SessionLogOffset(head.next),
+		...omissions.length === 0 ? {} : { forkOmissions: omissions }
+	});
+};
 const durableSessionLog = (storage) => {
 	const readHead = (id) => storage.kv.get(key(id));
 	const owners = /* @__PURE__ */ new Set();
@@ -11023,7 +11063,7 @@ const durableSessionLog = (storage) => {
 			assertContiguous(id, batch, head.next);
 			for (const event of batch) storage.kv.put(eventKey(id, event.seq), event);
 			storage.kv.put(key(id), {
-				header: head.header,
+				...head,
 				next: head.next + batch.length
 			});
 		});
@@ -11032,7 +11072,8 @@ const durableSessionLog = (storage) => {
 		if (writeFailures.size > 0) throw new AggregateError([...writeFailures.values()], "DeepSeek session event write failed.");
 		await storage.sync();
 	};
-	const open = (header, access) => {
+	const open = (head, access) => {
+		const { header } = head;
 		const id = header.id;
 		if (access === "write") {
 			if (owners.has(id)) throw new SessionAlreadyOwnedError(id);
@@ -11055,20 +11096,14 @@ const durableSessionLog = (storage) => {
 			id,
 			header,
 			access,
-			inheritedEventCount: SessionLogOffset(0),
+			inheritedEventCount: head.inheritedEventCount ?? SessionLogOffset(0),
 			read: async (offset = 0, length = -1, options) => {
 				check("read", options?.signal);
 				const head = readHead(id);
 				if (head === void 0) throw new SessionPersistenceNotFoundError(id);
 				const end = length === -1 ? head.next : Math.min(head.next, offset + length);
-				const events = [];
-				for (let index = offset; index < end; index++) {
-					const event = storage.kv.get(eventKey(id, index));
-					if (event === void 0) throw new Error("DeepSeek session log has a gap.");
-					events.push(event);
-				}
 				return {
-					events,
+					events: readEvents(storage, id, offset, end),
 					eventState: "detached"
 				};
 			},
@@ -11102,17 +11137,18 @@ const durableSessionLog = (storage) => {
 			if (header.isSeeded || (options?.inheritedEventCount ?? 0) !== 0) throw new Error("The DeepSeek Durable Object runtime does not create forked sessions.");
 			if (readHead(header.id) !== void 0) throw new SessionAlreadyExistsError(header.id);
 			const copy = materializeCreateHeader(header);
-			storage.kv.put(key(copy.id), {
+			const head = {
 				header: copy,
 				next: 0
-			});
-			return open(copy, "write");
+			};
+			storage.kv.put(key(copy.id), head);
+			return open(head, "write");
 		}
 		async open(id, access, options) {
 			options?.signal?.throwIfAborted();
 			const head = readHead(id);
 			if (head === void 0) throw new SessionPersistenceNotFoundError(id);
-			return open(head.header, access);
+			return open(head, access);
 		}
 		async flush() {
 			await flush();
@@ -11197,7 +11233,6 @@ function _usingCtx() {
 	};
 }
 // src/DeepSeek.ts
-const operationKey = (operationId) => `dsh-operation:${operationId}`;
 const parkedPrefix = "dsh-parked:";
 const parkedKey = (operationId) => parkedPrefix + operationId;
 var DeepSeekBusy = class extends Error {
@@ -12013,10 +12048,11 @@ const openDeepSeekSession = async (options) => {
 					content,
 					source: { kind: "user" }
 				});
-				const unpublished = request.unpublishedOperationIds.flatMap((operationId) => {
+				const hiddenOperations = request.unpublishedOperationIds.flatMap((operationId) => {
 					const old = readOperation(operationId);
 					return old === void 0 ? [] : [old];
 				});
+				const unpublished = [...readForkOmissions(storage, id), ...hiddenOperations];
 				const offset = unpublished.reduce((earliest, old) => {
 					return Math.min(earliest, operationStart(old));
 				}, handle.agent.session.seq);
@@ -12104,4 +12140,4 @@ const openDeepSeekSession = async (options) => {
 		abort: cancel
 	};
 };
-export { openDeepSeekSession as n, DeepSeekImageAdmissionError as r, DeepSeekBusy as t };
+export { DeepSeekImageAdmissionError as a, forkSessionLog as i, openDeepSeekSession as n, SessionId as o, scopedDeepSeekStorage as r, DeepSeekBusy as t };

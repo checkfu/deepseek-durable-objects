@@ -1,7 +1,13 @@
+import { SessionId } from "@deepseek-ai/dsh-session"
 import { Validator } from "@cfworker/json-schema"
 import { isDurableObjectMemoryLimitReset } from "agents"
 import { LifecycleCapability } from "agents/lifecycle"
-import type { LifecycleJobContext, LifecycleJobOutcome, MemoryLimitContext } from "agents/lifecycle"
+import type {
+	LifecycleJobContext,
+	LifecycleJobOutcome,
+	LifecycleServices,
+	MemoryLimitContext,
+} from "agents/lifecycle"
 import type {
 	AgentHarness,
 	HarnessInput,
@@ -13,6 +19,8 @@ import type {
 	ToolAnswer,
 	TranscriptMessage,
 } from "agents/experimental/channels"
+import { forkSessionLog } from "./SessionLog.ts"
+import { scopedDeepSeekStorage } from "./Storage.ts"
 import { openDeepSeekSession } from "./DeepSeek.ts"
 import { decodeJsonObject } from "./Json.ts"
 import type { JsonObject } from "./Json.ts"
@@ -115,16 +123,34 @@ type Drive = {
 	engineId?: string
 }
 
-const prefix = "deepseek-harness:"
-const operationKey = (id: string) => `${prefix}op:${id}`
-const seenKey = (id: string) => `${prefix}seen:${id}`
-const pendingKey = `${prefix}pending`
-const settledKey = `${prefix}settled`
-const parkedKey = `${prefix}parked`
-const unpublishedKey = `${prefix}unpublished`
-const sessionKey = `${prefix}session`
-const jobId = "deepseek-turns"
+const rootPrefix = "deepseek-harness:"
+const directoryPrefix = "deepseek-harness-directory:"
+const namedPrefix = "deepseek-harness-named:"
+const rootJobId = "deepseek-turns"
+const namedJobPrefix = "deepseek-turns:"
+const memberPrefix = directoryPrefix + "member:"
+const generationKey = directoryPrefix + "generation"
+
+type SessionMember = { readonly parent?: string }
+const sessionPrefix = (id: string) => (id === root ? rootPrefix : namedPrefix + id + ":")
+const engineSessionId = (generation: number) => SessionId("root-" + generation)
+
+const nativeLog = (storage: HarnessStorage, id: string, generation: number) => {
+	const engineId = engineSessionId(generation)
+	return {
+		id: engineId,
+		storage: id === root ? storage : scopedDeepSeekStorage(storage, id, engineId),
+	}
+}
+
+const allocateGeneration = (storage: HarnessStorage) => {
+	const generation = (storage.kv.get<number>(generationKey) ?? 0) - 1
+	storage.kv.put(generationKey, generation)
+	return generation
+}
+
 const heartbeatMs = 30_000
+const runtimeCacheLimit = 32
 const watchEventLimit = 512
 const watchTextLimit = 1_000_000
 const root = ""
@@ -187,70 +213,101 @@ function resultOf(outcome: DeepSeekTurnOutcome<DeepSeekApproval>): Result {
 	}
 }
 
-export class DeepSeekHarness
-	extends LifecycleCapability
-	implements AgentHarness, DeepSeekHarnessSession
-{
-	readonly id = root
-	readonly sessions = {
-		create: async (): Promise<DeepSeekHarnessSession> => {
-			throw new DeepSeekHarnessNotSupported("This harness has one session per Durable Object.")
-		},
-		fork: async (): Promise<DeepSeekHarnessSession> => {
-			throw new DeepSeekHarnessNotSupported("This harness has one session per Durable Object.")
-		},
-		list: async () => [{ id: root, busy: await this.busy() }],
-	}
+class DeepSeekSessionRuntime implements DeepSeekHarnessSession {
+	readonly id: string
+	readonly #services: () => LifecycleServices
 	readonly #options: DeepSeekHarnessOptions
 	readonly #tools: ReadonlyMap<string, PreparedTool>
+	readonly #prefix: string
+	readonly #jobId: string
+	readonly #onIdle: () => void
 	readonly #waiters = new Map<string, Set<(result: DeepSeekOperationResult) => void>>()
 	readonly #watchers = new Set<(event: SessionEvent) => void>()
 	#engine: Promise<Engine> | undefined
 	#drive: Drive | undefined
 	#admissions = 0
+	#leases = 0
 	#cancelling = 0
 	#resetting = false
 
-	constructor(options: DeepSeekHarnessOptions) {
-		super("deepseek-harness")
+	constructor(
+		id: string,
+		services: () => LifecycleServices,
+		options: DeepSeekHarnessOptions,
+		tools: ReadonlyMap<string, PreparedTool>,
+		onIdle: () => void,
+	) {
+		this.id = id
+		this.#services = services
 		this.#options = options
-		this.#tools = new Map(
-			Object.entries(options.tools ?? {}).map(([name, tool]) => [name, prepareTool(tool)]),
-		)
+		this.#tools = tools
+		this.#onIdle = onIdle
+		this.#prefix = sessionPrefix(id)
+		this.#jobId = id === root ? rootJobId : namedJobPrefix + id
+	}
+
+	get idle() {
+		return this.#leases === 0 && this.#drive === undefined && this.#watchers.size === 0
+	}
+
+	async use<Value>(run: (runtime: DeepSeekSessionRuntime) => Promise<Value>): Promise<Value> {
+		this.#leases++
+		try {
+			return await run(this)
+		} finally {
+			this.#releaseLease()
+		}
+	}
+
+	#releaseLease() {
+		this.#leases--
+		if (this.id !== root && this.idle) this.#onIdle()
+	}
+
+	get #lifecycle() {
+		return this.#services()
+	}
+
+	async #ready() {
+		await this.#lifecycle.ready()
+		if (
+			this.id !== root &&
+			this.#storage.kv.get<SessionMember>(memberPrefix + this.id) === undefined
+		) {
+			throw new DeepSeekHarnessNotSupported("Unknown DeepSeek session.")
+		}
+	}
+
+	#key(key: string) {
+		return this.#prefix + key
 	}
 
 	get #storage(): HarnessStorage {
-		return this.lifecycle.storage
+		return this.#lifecycle.storage
 	}
 	get #kv() {
 		return this.#storage.kv
 	}
 	#operation(id: string) {
-		return this.#kv.get<Operation>(operationKey(id))
+		return this.#kv.get<Operation>(this.#key("op:" + id))
 	}
 	#parked() {
-		return this.#kv.get<Parked>(parkedKey)
+		return this.#kv.get<Parked>(this.#key("parked"))
 	}
 	#state(): SessionState {
-		return this.#kv.get<SessionState>(sessionKey) ?? { generation: 0 }
+		return this.#kv.get<SessionState>(this.#key("session")) ?? { generation: 0 }
 	}
 	#pending() {
-		return (this.#kv.get<string[]>(pendingKey) ?? []).flatMap((id) => {
+		return (this.#kv.get<string[]>(this.#key("pending")) ?? []).flatMap((id) => {
 			const op = this.#operation(id)
 			return op === undefined || op.result !== undefined ? [] : [op]
 		})
 	}
 	#decisionKey(approvalId: string) {
-		return `${prefix}approval:${approvalId}`
+		return `${this.#prefix}approval:${approvalId}`
 	}
 
-	session(id = root): DeepSeekHarnessSession {
-		if (id !== root)
-			throw new DeepSeekHarnessNotSupported("This harness has one session per Durable Object.")
-		return this
-	}
-
-	override onStart() {
+	onStart() {
 		this.#storage.sql.exec(
 			`CREATE TABLE IF NOT EXISTS deepseek_harness_messages (
         sequence INTEGER PRIMARY KEY, generation INTEGER NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL,
@@ -260,8 +317,8 @@ export class DeepSeekHarness
 	}
 
 	async #wake() {
-		await this.lifecycle.jobs.push({
-			id: jobId,
+		await this.#lifecycle.jobs.push({
+			id: this.#jobId,
 			fn: "drive",
 			time: Date.now(),
 			singleflight: true,
@@ -273,14 +330,14 @@ export class DeepSeekHarness
 		input: string | HarnessInput | ToolAnswer,
 		options: SubmitOptions = {},
 	): Promise<Receipt> {
-		await this.lifecycle.ready()
+		await this.#ready()
 		if (options.whenBusy === "steer")
 			throw new DeepSeekHarnessNotSupported("Submit a follow-up instead of steering.")
 		const id = options.operationId ?? crypto.randomUUID()
 		if (!id || id.length > 512)
 			throw new TypeError("Enter an operation ID of at most 512 characters.")
-		if (this.#kv.get(seenKey(id)) !== undefined)
-			return { operationId: id, session: root, accepted: false }
+		if (this.#kv.get(this.#key("seen:" + id)) !== undefined)
+			return { operationId: id, session: this.id, accepted: false }
 		const normalized = normalize(input)
 		const checkAdmission = () => {
 			if (
@@ -291,11 +348,16 @@ export class DeepSeekHarness
 			) {
 				throw new DeepSeekHarnessBusy("The session has unfinished work.")
 			}
-			if (
-				normalized.kind === "prompt" &&
-				this.#messageRole(normalized.messageId ?? id) !== undefined
-			) {
-				throw new TypeError("A transcript message already uses this ID.")
+			if (normalized.kind === "prompt") {
+				const messageId = normalized.messageId ?? id
+				if (
+					this.#messageRole(messageId) !== undefined ||
+					this.#pending().some(
+						({ input, id }) => input.kind === "prompt" && (input.messageId ?? id) === messageId,
+					)
+				) {
+					throw new TypeError("A transcript message already uses this ID.")
+				}
 			}
 		}
 		checkAdmission()
@@ -305,15 +367,18 @@ export class DeepSeekHarness
 			// Arm before publishing the operation. A crash after commit still has a wake.
 			await this.#wake()
 			accepted = this.#storage.transactionSync(() => {
-				if (this.#kv.get(seenKey(id)) !== undefined) return false
+				if (this.#kv.get(this.#key("seen:" + id)) !== undefined) return false
 				checkAdmission()
-				this.#kv.put(seenKey(id), true)
-				this.#kv.put(operationKey(id), {
+				this.#kv.put(this.#key("seen:" + id), true)
+				this.#kv.put(this.#key("op:" + id), {
 					id,
 					input: normalized,
 					status: "queued",
 				} satisfies Operation)
-				this.#kv.put(pendingKey, [...(this.#kv.get<string[]>(pendingKey) ?? []), id])
+				this.#kv.put(this.#key("pending"), [
+					...(this.#kv.get<string[]>(this.#key("pending")) ?? []),
+					id,
+				])
 				return true
 			})
 		} finally {
@@ -324,15 +389,15 @@ export class DeepSeekHarness
 			// Advancing the Lifecycle job revision also fences a stale idle acknowledgement.
 			await this.#wake()
 		}
-		return { operationId: id, session: root, accepted }
+		return { operationId: id, session: this.id, accepted }
 	}
 
 	async wait(id: string, signal?: AbortSignal): Promise<DeepSeekOperationResult> {
-		await this.lifecycle.ready()
+		await this.#ready()
 		signal?.throwIfAborted()
 		const op = this.#operation(id)
 		if (op === undefined)
-			return { operationId: id, session: root, status: "unanswered", reason: "not_found" }
+			return { operationId: id, session: this.id, status: "unanswered", reason: "not_found" }
 		if (op.result !== undefined) return op.result
 		const { promise, resolve, reject } = Promise.withResolvers<DeepSeekOperationResult>()
 		const waiters = this.#waiters.get(id) ?? new Set()
@@ -354,17 +419,17 @@ export class DeepSeekHarness
 	}
 
 	async pending() {
-		await this.lifecycle.ready()
+		await this.#ready()
 		return this.#pending().map(({ id, status }): OperationStatus => ({ operationId: id, status }))
 	}
 
 	async pendingApprovals() {
-		await this.lifecycle.ready()
+		await this.#ready()
 		return this.#parked()?.approvals ?? []
 	}
 
 	async busy() {
-		await this.lifecycle.ready()
+		await this.#ready()
 		return this.#parked() !== undefined || this.#pending().length > 0
 	}
 
@@ -392,6 +457,7 @@ export class DeepSeekHarness
 			controller: new AbortController(),
 		}
 		this.#drive = drive
+		this.#leases++
 		let memoryReset = false
 		const tracked = this.#advance(op, drive)
 			.catch(async (error: unknown) => {
@@ -413,12 +479,16 @@ export class DeepSeekHarness
 			})
 			.finally(async () => {
 				this.#drive = undefined
-				if (!memoryReset) {
-					if (this.#next() !== undefined || this.#admissions > 0) await this.#wake()
-					else await this.lifecycle.jobs.cancel(jobId)
+				try {
+					if (!memoryReset) {
+						if (this.#next() !== undefined || this.#admissions > 0) await this.#wake()
+						else await this.#lifecycle.jobs.cancel(this.#jobId)
+					}
+				} finally {
+					this.#releaseLease()
 				}
 			})
-		this.lifecycle.trackAlarmWork(tracked)
+		this.#lifecycle.trackAlarmWork(tracked)
 		return { rescheduleAt: Date.now() + heartbeatMs }
 	}
 
@@ -429,10 +499,14 @@ export class DeepSeekHarness
 	onMemoryLimit(context: MemoryLimitContext) {
 		if (
 			!context.sealed ||
-			(context.executing?.id !== jobId &&
-				!context.purgedRecoveryLoopJobs?.some((job) => job.id === jobId))
+			(context.executing?.id !== this.#jobId &&
+				!context.purgedRecoveryLoopJobs?.some((job) => job.id === this.#jobId))
 		)
 			return
+		this.#drive?.controller.abort(
+			"DeepSeek stopped work after the isolate reached its memory limit.",
+		)
+		this.#lifecycle.events.emit("deepseek:memory-recovery-sealed", { sessionId: this.id })
 		for (const op of this.#pending()) {
 			this.#interrupt(op.id, op.placed?.turn.operationId, "restarted")
 		}
@@ -458,7 +532,7 @@ export class DeepSeekHarness
 	#assistantMessageId(id: string) {
 		if (this.#messageRole(id) !== "user") return id
 		// A caller can claim a future assistant ID. Keep the replacement stable for approval updates.
-		const key = `${prefix}assistant-message:${id}`
+		const key = `${this.#prefix}assistant-message:${id}`
 		const saved = this.#kv.get<string>(key)
 		if (saved !== undefined) return saved
 		const replacement = this.#newMessageId()
@@ -534,13 +608,13 @@ export class DeepSeekHarness
 					{ status: "unanswered", reason: "awaiting_approval", approvals: remaining },
 					() => {
 						saveDecision()
-						this.#kv.put(parkedKey, { ...parked, approvals: remaining })
+						this.#kv.put(this.#key("parked"), { ...parked, approvals: remaining })
 					},
 				)
 			} else {
 				this.#storage.transactionSync(() => {
 					saveDecision()
-					this.#kv.put(operationKey(op.id), {
+					this.#kv.put(this.#key("op:" + op.id), {
 						...op,
 						status: "placed",
 						placed: placement,
@@ -561,12 +635,12 @@ export class DeepSeekHarness
 		const placement: Placement = {
 			inputId: op.id,
 			turn: {
-				operationId: `${generation}:${op.id}`,
+				operationId: (this.id === root ? "" : this.id + ":") + generation + ":" + op.id,
 				text: input.text,
 				provider,
 				modelId: model,
 				system: this.#options.system ?? null,
-				unpublishedOperationIds: this.#kv.get<string[]>(unpublishedKey) ?? [],
+				unpublishedOperationIds: this.#kv.get<string[]>(this.#key("unpublished")) ?? [],
 				...(handoff === undefined ? {} : { systemContext: handoff }),
 			},
 		}
@@ -577,12 +651,12 @@ export class DeepSeekHarness
 			parts: [{ type: "text", text: input.text }],
 		}
 		this.#storage.transactionSync(() => {
-			this.#kv.put(operationKey(op.id), {
+			this.#kv.put(this.#key("op:" + op.id), {
 				...op,
 				status: "placed",
 				placed: placement,
 			} satisfies Operation)
-			this.#kv.put(sessionKey, { generation, route: { provider, model } })
+			this.#kv.put(this.#key("session"), { generation, route: { provider, model } })
 			this.#saveMessage(message)
 		})
 		this.#emit({ type: "message", message })
@@ -613,7 +687,7 @@ export class DeepSeekHarness
 				outcome.calls.every(({ approvalId }) => resumeFrom.includes(approvalId))
 			if (outcome === null || canResume) {
 				if (outcome !== null)
-					this.lifecycle.events.emit("deepseek:resume", { operationId: turn.operationId })
+					this.#lifecycle.events.emit("deepseek:resume", { operationId: turn.operationId })
 				await engine.submit(turn, signal)
 				outcome = await engine.settle(turn, signal)
 			}
@@ -630,14 +704,15 @@ export class DeepSeekHarness
 			this.#complete(op.id, resultOf(outcome), () => {
 				const messages: TranscriptMessage[] = []
 				if (outcome.kind === "paused") {
-					this.#kv.put(parkedKey, {
+					this.#kv.put(this.#key("parked"), {
 						...placement,
 						resumeFrom: outcome.calls.map(({ approvalId }) => approvalId),
 						approvals: outcome.calls,
 					} satisfies Parked)
 					messages.push(...outcome.calls.map((call) => this.#approvalMessage(call)))
 				} else {
-					if (this.#parked()?.turn.operationId === turn.operationId) this.#kv.delete(parkedKey)
+					if (this.#parked()?.turn.operationId === turn.operationId)
+						this.#kv.delete(this.#key("parked"))
 					if (
 						outcome.kind === "failed" ||
 						outcome.kind === "interrupted" ||
@@ -646,7 +721,7 @@ export class DeepSeekHarness
 						this.#exclude(turn.operationId)
 					}
 					if (outcome.kind === "finished" || outcome.kind === "refused") {
-						this.#kv.delete(unpublishedKey)
+						this.#kv.delete(this.#key("unpublished"))
 						messages.push({
 							id: this.#assistantMessageId(`reply:${turn.operationId}`),
 							role: "assistant",
@@ -670,30 +745,30 @@ export class DeepSeekHarness
 	}
 
 	#exclude(engineId: string) {
-		const ids = this.#kv.get<string[]>(unpublishedKey) ?? []
-		if (!ids.includes(engineId)) this.#kv.put(unpublishedKey, [...ids, engineId])
+		const ids = this.#kv.get<string[]>(this.#key("unpublished")) ?? []
+		if (!ids.includes(engineId)) this.#kv.put(this.#key("unpublished"), [...ids, engineId])
 	}
 
 	#interrupt(id: string, engineId: string | undefined, cause: "aborted" | "restarted") {
 		this.#complete(id, { status: "unanswered", reason: "interrupted", cause }, () => {
 			if (engineId === undefined) return
 			this.#exclude(engineId)
-			if (this.#parked()?.turn.operationId === engineId) this.#kv.delete(parkedKey)
+			if (this.#parked()?.turn.operationId === engineId) this.#kv.delete(this.#key("parked"))
 		})
 	}
 
 	#writeResult(op: Operation, result: Result) {
 		const { id } = op
-		const completed = { ...result, operationId: id, session: root } as DeepSeekOperationResult
-		this.#kv.put(operationKey(id), { ...op, result: completed })
+		const completed = { ...result, operationId: id, session: this.id } as DeepSeekOperationResult
+		this.#kv.put(this.#key("op:" + id), { ...op, result: completed })
 		this.#kv.put(
-			pendingKey,
-			(this.#kv.get<string[]>(pendingKey) ?? []).filter((pending) => pending !== id),
+			this.#key("pending"),
+			(this.#kv.get<string[]>(this.#key("pending")) ?? []).filter((pending) => pending !== id),
 		)
-		const settled = [...(this.#kv.get<string[]>(settledKey) ?? []), id]
+		const settled = [...(this.#kv.get<string[]>(this.#key("settled")) ?? []), id]
 		const obsolete = settled.length > 1000 ? settled.shift() : undefined
-		if (obsolete !== undefined) this.#kv.delete(operationKey(obsolete))
-		this.#kv.put(settledKey, settled)
+		if (obsolete !== undefined) this.#kv.delete(this.#key("op:" + obsolete))
+		this.#kv.put(this.#key("settled"), settled)
 		return completed
 	}
 
@@ -719,7 +794,8 @@ export class DeepSeekHarness
 		const open = (apiKey: string | null) =>
 			openDeepSeekSession<DeepSeekTurn, DeepSeekApproval>({
 				storage: this.#storage,
-				sessionId: `root-${this.#state().generation}`,
+				sessionId: engineSessionId(this.#state().generation),
+				...(this.id === root ? {} : { operationNamespace: this.id }),
 				first,
 				apiKey,
 				baseUrl: options.baseUrl ?? null,
@@ -758,7 +834,7 @@ export class DeepSeekHarness
 
 	async #tool(turn: DeepSeekTurn, call: DeepSeekToolCall, sequence: number, signal: AbortSignal) {
 		const approvalId = `${turn.operationId}/${sequence}`
-		const key = `${prefix}tool:${approvalId}`
+		const key = `${this.#prefix}tool:${approvalId}`
 		const receipt = this.#kv.get<ToolReceipt>(key)
 		if (receipt?.result !== undefined) return receipt.result
 		const prepared = this.#tools.get(call.name)
@@ -768,7 +844,7 @@ export class DeepSeekHarness
 				prepared?.definition.replay !== "safe" ||
 				receipt.attempts >= 3)
 		) {
-			this.lifecycle.events.emit("deepseek:tool-replay-prevented", { approvalId })
+			this.#lifecycle.events.emit("deepseek:tool-replay-prevented", { approvalId })
 			return completedTool("The tool was interrupted and may have run.", true)
 		}
 		if (prepared === undefined) return completedTool("Unknown tool.", true)
@@ -781,7 +857,7 @@ export class DeepSeekHarness
 		const needs = tool.needsApproval
 		const approvalNeeded =
 			typeof needs === "function"
-				? await this.lifecycle.runInHostContext(() => needs(call.arguments))
+				? await this.#lifecycle.runInHostContext(() => needs(call.arguments))
 				: needs
 		if (approvalNeeded === true && decision === undefined) {
 			return {
@@ -815,8 +891,12 @@ export class DeepSeekHarness
 		ownedSignal.throwIfAborted()
 		let result: ToolResult
 		try {
-			const output = await this.lifecycle.runInHostContext(() =>
-				tool.execute(call.arguments, { toolCallId: call.id, signal: ownedSignal }),
+			const output = await this.#lifecycle.runInHostContext(() =>
+				tool.execute(call.arguments, {
+					toolCallId: call.id,
+					signal: ownedSignal,
+					...(this.id === root ? {} : { sessionId: this.id, invocationId: approvalId }),
+				}),
 			)
 			result = completedTool(typeof output === "string" ? output : (JSON.stringify(output) ?? ""))
 		} catch (error) {
@@ -829,7 +909,7 @@ export class DeepSeekHarness
 	}
 
 	async abort(operationId?: string): Promise<boolean> {
-		await this.lifecycle.ready()
+		await this.#ready()
 		const parked = this.#parked()
 		const pending = this.#pending()
 		const drive = this.#drive
@@ -867,18 +947,18 @@ export class DeepSeekHarness
 				})
 				if (cancelParked && parked !== undefined) {
 					turns.set(parked.turn.operationId, parked.turn)
-					this.#kv.delete(parkedKey)
+					this.#kv.delete(this.#key("parked"))
 					this.#exclude(parked.turn.operationId)
 					const result: DeepSeekOperationResult = {
 						operationId: parked.inputId,
-						session: root,
+						session: this.id,
 						status: "unanswered",
 						reason: "interrupted",
 						cause: "cancelled",
 					}
 					const op = this.#operation(parked.inputId)
 					if (op !== undefined)
-						this.#kv.put(operationKey(parked.inputId), { ...op, result } satisfies Operation)
+						this.#kv.put(this.#key("op:" + parked.inputId), { ...op, result } satisfies Operation)
 					completed.push(result)
 				}
 				return completed
@@ -901,20 +981,67 @@ export class DeepSeekHarness
 	}
 
 	async reset(handoff?: string): Promise<void> {
-		await this.lifecycle.ready()
+		await this.#ready()
 		if (this.#resetting) throw new DeepSeekHarnessBusy("The session is resetting.")
 		this.#resetting = true
 		try {
 			await this.abort()
 			this.#storage.transactionSync(() => {
-				this.#kv.put(sessionKey, { generation: this.#state().generation + 1, handoff })
-				this.#kv.delete(unpublishedKey)
+				this.#kv.put(this.#key("session"), {
+					generation:
+						this.id === root ? this.#state().generation + 1 : allocateGeneration(this.#storage),
+					handoff,
+				})
+				this.#kv.delete(this.#key("unpublished"))
 			})
 			this.#engine = undefined
 			this.#emit({ type: "reset" })
 		} finally {
 			this.#resetting = false
 		}
+	}
+
+	forkInto(child: string, generation: number): SessionState {
+		const parentState = this.#state()
+		const parentGeneration = parentState.generation
+		const unpublished = new Set(this.#kv.get<string[]>(this.#key("unpublished")) ?? [])
+		const parked = this.#parked()
+		if (parked !== undefined) unpublished.add(parked.turn.operationId)
+		for (const pending of this.#pending()) {
+			if (pending.placed !== undefined) unpublished.add(pending.placed.turn.operationId)
+		}
+		forkSessionLog(
+			nativeLog(this.#storage, this.id, parentGeneration),
+			nativeLog(this.#storage, child, generation),
+			unpublished,
+		)
+		let turn: Array<{ message: TranscriptMessage; body: string }> = []
+		for (const { body } of this.#messageRows(parentGeneration)) {
+			const message = JSON.parse(body) as TranscriptMessage
+			if (message.role === "user") turn = []
+			turn.push({ message, body })
+			if (message.role === "assistant" && message.parts.some((part) => part.type === "text")) {
+				for (const entry of turn) {
+					this.#storage.sql.exec(
+						"INSERT INTO deepseek_harness_messages(generation, id, body) VALUES (?, ?, ?)",
+						generation,
+						entry.message.id,
+						entry.body,
+					)
+				}
+				turn = []
+			}
+		}
+		return { ...parentState, generation }
+	}
+
+	#messageRows(generation: number) {
+		return this.#storage.sql
+			.exec<{ body: string }>(
+				"SELECT body FROM deepseek_harness_messages WHERE generation = ? ORDER BY sequence",
+				generation,
+			)
+			.toArray()
 	}
 
 	#closePreview(drive: Drive) {
@@ -965,7 +1092,7 @@ export class DeepSeekHarness
 	}
 
 	async watch(): Promise<SessionWatch> {
-		await this.lifecycle.ready()
+		await this.#ready()
 		const closed = Promise.withResolvers<void>()
 		const queued: SessionEvent[] = []
 		let listener: ((events: readonly SessionEvent[]) => Promise<void>) | undefined
@@ -978,6 +1105,7 @@ export class DeepSeekHarness
 			queued.length = 0
 			queuedText = 0
 			this.#watchers.delete(receive)
+			if (this.id !== root && this.idle) this.#onIdle()
 			closed.resolve()
 		}
 		const send = async () => {
@@ -1018,13 +1146,9 @@ export class DeepSeekHarness
 		])
 		return {
 			state: {
-				messages: this.#storage.sql
-					.exec<{ body: string }>(
-						"SELECT body FROM deepseek_harness_messages WHERE generation = ? ORDER BY sequence",
-						this.#state().generation,
-					)
-					.toArray()
-					.map(({ body }) => JSON.parse(body) as TranscriptMessage),
+				messages: this.#messageRows(this.#state().generation).map(
+					({ body }) => JSON.parse(body) as TranscriptMessage,
+				),
 				pending: this.#pending().map(({ id, status }) => ({ operationId: id, status })),
 				...(run === undefined || partial === undefined
 					? {}
@@ -1040,5 +1164,185 @@ export class DeepSeekHarness
 			stop,
 			closed: closed.promise,
 		}
+	}
+}
+
+/** One Lifecycle capability hosts the default and named sessions in this Durable Object. */
+export class DeepSeekHarness
+	extends LifecycleCapability
+	implements AgentHarness, DeepSeekHarnessSession
+{
+	readonly id = root
+	readonly #options: DeepSeekHarnessOptions
+	readonly #tools: ReadonlyMap<string, PreparedTool>
+	readonly #sessions = new Map<string, DeepSeekSessionRuntime>()
+	readonly #root: DeepSeekSessionRuntime
+
+	constructor(options: DeepSeekHarnessOptions) {
+		super("deepseek-harness")
+		this.#options = options
+		this.#tools = new Map(
+			Object.entries(options.tools ?? {}).map(([name, tool]) => [name, prepareTool(tool)]),
+		)
+		this.#root = this.#runtime(root)
+	}
+
+	#trimIdleRuntimes(limit = runtimeCacheLimit) {
+		for (const [id, runtime] of this.#sessions) {
+			if (this.#sessions.size <= limit) break
+			if (id !== root && runtime.idle) this.#sessions.delete(id)
+		}
+	}
+
+	#runtime(id: string) {
+		let runtime = this.#sessions.get(id)
+		if (runtime === undefined) {
+			this.#trimIdleRuntimes(runtimeCacheLimit - 1)
+			runtime = new DeepSeekSessionRuntime(
+				id,
+				() => this.lifecycle,
+				this.#options,
+				this.#tools,
+				() => this.#trimIdleRuntimes(),
+			)
+		} else {
+			this.#sessions.delete(id)
+		}
+		this.#sessions.set(id, runtime)
+		return runtime
+	}
+
+	async #withRuntime<Value>(
+		id: string,
+		run: (runtime: DeepSeekSessionRuntime) => Promise<Value>,
+	): Promise<Value> {
+		await this.lifecycle.ready()
+		if (this.#storage.kv.get<SessionMember>(memberPrefix + id) === undefined)
+			throw new DeepSeekHarnessNotSupported("Unknown DeepSeek session.")
+		return this.#runtime(id).use(run)
+	}
+
+	get #storage(): HarnessStorage {
+		return this.lifecycle.storage
+	}
+
+	#registerSession(parent?: DeepSeekSessionRuntime): DeepSeekHarnessSession {
+		const id = crypto.randomUUID()
+		this.#storage.transactionSync(() => {
+			const generation = allocateGeneration(this.#storage)
+			this.#storage.kv.put(memberPrefix + id, parent === undefined ? {} : { parent: parent.id })
+			const state = parent?.forkInto(id, generation) ?? { generation }
+			this.#storage.kv.put(sessionPrefix(id) + "session", state)
+		})
+		return this.session(id)
+	}
+
+	readonly sessions = {
+		create: async (): Promise<DeepSeekHarnessSession> => {
+			await this.lifecycle.ready()
+			return this.#registerSession()
+		},
+		fork: async (from: string): Promise<DeepSeekHarnessSession> => {
+			await this.lifecycle.ready()
+			if (from !== root && this.#storage.kv.get<SessionMember>(memberPrefix + from) === undefined)
+				throw new DeepSeekHarnessNotSupported("Unknown DeepSeek session.")
+			return this.#registerSession(this.#runtime(from))
+		},
+		list: async () => {
+			await this.lifecycle.ready()
+			const members = await this.#storage.list<SessionMember>({ prefix: memberPrefix })
+			const summaries = [
+				{ id: root, parent: undefined },
+				...Array.from(members, ([key, entry]) => ({
+					id: key.slice(memberPrefix.length),
+					parent: entry.parent,
+				})),
+			]
+			return summaries.map(({ id, parent }) => {
+				const prefix = sessionPrefix(id)
+				const busy =
+					this.#storage.kv.get<Parked>(prefix + "parked") !== undefined ||
+					(this.#storage.kv.get<readonly string[]>(prefix + "pending")?.length ?? 0) > 0
+				return { id, busy, ...(parent === undefined ? {} : { parent }) }
+			})
+		},
+	}
+
+	session(id = root): DeepSeekHarnessSession {
+		if (id === root) return this
+		return {
+			id,
+			submit: (input, options) =>
+				this.#withRuntime(id, (runtime) => runtime.submit(input, options)),
+			wait: (operationId, signal) =>
+				this.#withRuntime(id, (runtime) => runtime.wait(operationId, signal)),
+			abort: (operationId) => this.#withRuntime(id, (runtime) => runtime.abort(operationId)),
+			reset: (handoff) => this.#withRuntime(id, (runtime) => runtime.reset(handoff)),
+			watch: () => this.#withRuntime(id, (runtime) => runtime.watch()),
+			pendingApprovals: () => this.#withRuntime(id, (runtime) => runtime.pendingApprovals()),
+		}
+	}
+
+	override onStart() {
+		this.#root.onStart()
+	}
+
+	#jobSession(id: string) {
+		if (id === rootJobId) return this.#root
+		if (!id.startsWith(namedJobPrefix)) return
+		const session = id.slice(namedJobPrefix.length)
+		if (this.#storage.kv.get<SessionMember>(memberPrefix + session) !== undefined)
+			return this.#runtime(session)
+	}
+
+	onJob(context: LifecycleJobContext): LifecycleJobOutcome | void {
+		return this.#jobSession(context.job.id)?.onJob(context)
+	}
+
+	onJobError(context: LifecycleJobContext): LifecycleJobOutcome | void {
+		return this.#jobSession(context.job.id)?.onJobError(context)
+	}
+
+	onMemoryLimit(context: MemoryLimitContext) {
+		if (!context.sealed) return
+		const affected = new Set(context.purgedRecoveryLoopJobs?.map((job) => job.id))
+		if (context.executing !== undefined) affected.add(context.executing.id)
+		for (const job of affected) this.#jobSession(job)?.onMemoryLimit(context)
+	}
+
+	submit(input: string | HarnessInput | ToolAnswer, options?: SubmitOptions) {
+		return this.#root.submit(input, options)
+	}
+
+	wait(operationId: string, signal?: AbortSignal) {
+		return this.#root.wait(operationId, signal)
+	}
+
+	prompt(input: string | HarnessInput, options?: SubmitOptions) {
+		return this.#root.prompt(input, options)
+	}
+
+	pending() {
+		return this.#root.pending()
+	}
+
+	pendingApprovals() {
+		return this.#root.pendingApprovals()
+	}
+
+	busy() {
+		return this.#root.busy()
+	}
+
+	abort(operationId?: string) {
+		return this.#root.abort(operationId)
+	}
+
+	reset(handoff?: string) {
+		return this.#root.reset(handoff)
+	}
+
+	watch() {
+		return this.#root.watch()
 	}
 }

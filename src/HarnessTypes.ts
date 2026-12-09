@@ -31,7 +31,14 @@ export interface DeepSeekHarnessTool {
 	readonly parallel?: true
 	readonly execute: (
 		input: JsonObject,
-		context: { readonly toolCallId: string; readonly signal: AbortSignal },
+		context: {
+			readonly toolCallId: string
+			readonly signal: AbortSignal
+			/** Present for a named session. */
+			readonly sessionId?: string
+			/** Stable named-session deduplication key. Provider tool-call IDs may repeat. */
+			readonly invocationId?: string
+		},
 	) => unknown | Promise<unknown>
 }
 

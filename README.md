@@ -32,7 +32,7 @@ Deploy with plain Wrangler. The [approval starter](examples/harness-worker/) inc
 - Tool inputs accept JSON Schema or a [Standard JSON Schema](https://standardschema.dev/json-schema) converter such as a Zod object.
 - The package bundles the pinned release candidate of DeepSeek's open-source harness. The adapter sends a stable per-object identifier in `x-deepseek-harness-user-id`.
 
-This release supports one session per object. It uses the experimental Cloudflare Agents harness interface. [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) · [OpenCode](https://developers.cloudflare.com/agents/harnesses/opencode/)
+Use the default session or create named sessions with the same Lifecycle capability. Forks keep the source history and start with their own operations and approvals. This package uses the experimental Cloudflare Agents harness interface. [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) · [OpenCode](https://developers.cloudflare.com/agents/harnesses/opencode/)
 
 Reset the session before changing its provider or model, or start a different Durable Object.
 

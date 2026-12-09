@@ -16,6 +16,8 @@ export type DeepSeekOperation =
 			readonly cancelledSession?: string
 	  })
 
+export const operationKey = (operationId: string) => `dsh-operation:${operationId}`
+
 export const latestSegment = (operation: DeepSeekOperation): number | DeepSeekSegment =>
 	typeof operation === "number" ? operation : (operation.continuations?.at(-1) ?? operation)
 
