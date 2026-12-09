@@ -63,7 +63,22 @@ export class Session extends DurableObject {
 								return storage.list(options)
 							},
 						},
-			sessionId: "workerd-test",
+			sessionId: this.env.ENGINE_SESSION_ID ?? "workerd-test",
+			...(this.env.OPERATION_NAMESPACE === undefined
+				? {}
+				: { operationNamespace: this.env.OPERATION_NAMESPACE }),
+			...(this.env.ISOLATION_TEST
+				? {
+						whenParked: "reject",
+						publishedSeed: [
+							{
+								turn: 1,
+								user: this.env.CONTEXT_MARKER ?? "legacy context",
+								assistant: "Context saved.",
+							},
+						],
+					}
+				: {}),
 			first: turn,
 			apiKey: "fixture",
 			recoveryAlarm: this.env.ENABLE_RECOVERY_ALARM === true,

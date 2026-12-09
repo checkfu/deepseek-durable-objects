@@ -751,3 +751,88 @@ it.each([
 	},
 	30_000,
 )
+
+it("isolates reused operation IDs, parked calls, and seeded history in one SQLite object", async () => {
+	const output = await mkdtemp(join(tmpdir(), "deepseek-operation-scope-"))
+	const script = join(output, "worker.mjs")
+	const providerBodies: string[] = []
+	let worker: Miniflare | undefined
+	const switchTo = async (scope?: { namespace: string; sessionId: string; marker: string }) => {
+		await worker?.dispose()
+		worker = new Miniflare(
+			convertV4MiniflareOptions({
+				modulesRoot: output,
+				modules: [{ type: "ESModule", path: script }],
+				compatibilityDate: "2026-11-17",
+				compatibilityFlags: ["nodejs_compat"],
+				durableObjects: { SESSION: { className: "Session", useSQLite: true } },
+				resourcePersistencePath: join(output, "storage"),
+				bindings: {
+					PROVIDER_ROUTE: { provider: hostRoute.provider, baseUrl: hostRoute.baseUrl },
+					ISOLATION_TEST: true,
+					...(scope === undefined
+						? {}
+						: {
+								OPERATION_NAMESPACE: scope.namespace,
+								ENGINE_SESSION_ID: scope.sessionId,
+								CONTEXT_MARKER: scope.marker,
+							}),
+				},
+				outboundService: async (request) => {
+					const body = await request.text()
+					providerBodies.push(body)
+					return scriptedMessage(
+						providerBodies.length,
+						toolResultFrom(body) === undefined ? confirm : { text: "Scoped continuation." },
+					)
+				},
+			}),
+		)
+	}
+	const request = async (path: string, method = "GET") => {
+		const reply = await worker!.dispatchFetch("http://example.test" + path, { method })
+		expect(reply.status).toBe(200)
+		return reply.json()
+	}
+	const sharedNamespace = 'one:"two\\three'
+	const alpha = { namespace: sharedNamespace, sessionId: "shared", marker: "alpha context" }
+	const beta = { namespace: "two", sessionId: "shared", marker: "beta context" }
+	const gamma = { namespace: sharedNamespace, sessionId: "other", marker: "gamma context" }
+	try {
+		await writeEngineWorker(script)
+		await switchTo()
+		expect(await request("/", "POST")).toMatchObject({ kind: "paused" })
+
+		await switchTo(alpha)
+		expect(await request("/")).toBeNull()
+		expect(await request("/", "POST")).toMatchObject({ kind: "paused" })
+
+		await switchTo(beta)
+		expect(await request("/")).toBeNull()
+		expect(await request("/", "POST")).toMatchObject({ kind: "paused" })
+		expect(await request("/cancel", "POST")).toBe(true)
+		expect(await request("/")).toMatchObject({ kind: "interrupted", cause: "cancelled" })
+
+		await switchTo(gamma)
+		expect(await request("/")).toBeNull()
+		expect(await request("/", "POST")).toMatchObject({ kind: "paused" })
+
+		await switchTo(alpha)
+		expect(await request("/")).toMatchObject({ kind: "paused" })
+		expect(await request("/answer", "POST")).toMatchObject({
+			kind: "finished",
+			text: "Scoped continuation.",
+		})
+
+		await switchTo()
+		expect(await request("/")).toMatchObject({ kind: "paused" })
+
+		const markers = ["legacy context", alpha.marker, beta.marker, gamma.marker]
+		expect(providerBodies.map((body) => markers.filter((marker) => body.includes(marker)))).toEqual(
+			[["legacy context"], [alpha.marker], [beta.marker], [gamma.marker], [alpha.marker]],
+		)
+	} finally {
+		await worker?.dispose()
+		await rm(output, { recursive: true, force: true })
+	}
+}, 30_000)

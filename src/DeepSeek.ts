@@ -56,6 +56,8 @@ import type {
 	Usage,
 } from "./Types.ts"
 
+import { scopedDeepSeekStorage } from "./Storage.ts"
+
 export type { StreamChunk } from "./StreamChunk.ts"
 export { DeepSeekImageAdmissionError }
 export type { DeepSeekStorage } from "./Storage.ts"
@@ -77,7 +79,7 @@ export type {
 	Usage,
 } from "./Types.ts"
 
-const key = (operationId: string) => `dsh-operation:${operationId}`
+const operationKey = (operationId: string) => `dsh-operation:${operationId}`
 const parkedPrefix = "dsh-parked:"
 const parkedKey = (operationId: string) => parkedPrefix + operationId
 
@@ -231,7 +233,14 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		| DeepSeekSessionOptions<Request, Action>
 		| DeepSeekAlarmFreeSessionOptions<Request, Action>,
 ) => {
-	const { storage } = options
+	const { operationNamespace } = options
+	if (operationNamespace !== undefined && options.recoveryAlarm !== false) {
+		throw new TypeError("A namespaced DeepSeek session requires host-owned alarm recovery.")
+	}
+	const storage =
+		operationNamespace === undefined
+			? options.storage
+			: scopedDeepSeekStorage(options.storage, operationNamespace, options.sessionId)
 	const provider = options.provider ?? options.first.provider
 	const model = options.model ?? options.first.modelId
 	const defaultSystem = options.system === undefined ? options.first.system : options.system
@@ -250,7 +259,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		`dsh-cancelled-preparation:${JSON.stringify([options.sessionId, operationId])}`
 	const wasPreparationCancelled = (operationId: string) =>
 		storage.kv.get<boolean>(preparationCancellation(operationId)) === true
-	const readOperation = (operationId: string) => storage.kv.get<DeepSeekOperation>(key(operationId))
+	const readOperation = (operationId: string) =>
+		storage.kv.get<DeepSeekOperation>(operationKey(operationId))
 	const wasCancelled = (operation: DeepSeekOperation | undefined) =>
 		typeof operation !== "number" && operation?.cancelledSession === options.sessionId
 	const readParked = (operationId: string) => {
@@ -301,12 +311,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			},
 		],
 	})
-	const saved = storage.kv.get<string>("dsh-anonymous")
+	const saved = options.storage.kv.get<string>("dsh-anonymous")
 	const anonymousId = isDeepSeekAnonymousId(saved) ? saved : crypto.randomUUID()
 	if (!isDeepSeekAnonymousId(anonymousId)) {
 		throw new Error("DeepSeek requires a valid anonymous client identifier.")
 	}
-	storage.kv.put("dsh-anonymous", anonymousId)
+	options.storage.kv.put("dsh-anonymous", anonymousId)
 	type RecordNativeStream = (chunks: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>
 	let current:
 		| {
@@ -905,7 +915,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		}
 		const prefix = prepared?.preparing === true ? previous.slice(0, -1) : previous
 		// Keep the same cursor and wake identity if a restart interrupts preparation.
-		storage.kv.put(key(request.operationId), {
+		storage.kv.put(operationKey(request.operationId), {
 			...operation,
 			continuations: [...prefix, { ...segment, preparing: true }],
 		} satisfies DeepSeekOperation)
@@ -922,7 +932,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		if (wasCancelled(readOperation(request.operationId))) return
 		// The next native request can start only after all tool results are durable.
 		storage.transactionSync(() => {
-			storage.kv.put(key(request.operationId), {
+			storage.kv.put(operationKey(request.operationId), {
 				...operation,
 				continuations: [...prefix, segment],
 			} satisfies DeepSeekOperation)
@@ -944,7 +954,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		const operation = readOperation(operationId)
 		if (operation === undefined || typeof operation === "number" || wasCancelled(operation))
 			return false
-		storage.kv.put(key(operationId), { ...operation, cancelledSession: options.sessionId })
+		storage.kv.put(operationKey(operationId), { ...operation, cancelledSession: options.sessionId })
 		cancellationPending = true
 		return true
 	}
@@ -1129,7 +1139,7 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 					}
 					signal.throwIfAborted()
 					const segment = { start: handle.agent.session.seq, messageId: message.id }
-					storage.kv.put(key(request.operationId), segment satisfies DeepSeekOperation)
+					storage.kv.put(operationKey(request.operationId), segment satisfies DeepSeekOperation)
 					await wake(handle, request, segment, message, () => {
 						delete submission.imageAdmission
 						return !signal.aborted

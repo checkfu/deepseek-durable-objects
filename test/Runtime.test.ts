@@ -71,6 +71,30 @@ it("requires a custom provider endpoint before opening the runtime", async () =>
 	).rejects.toThrow("A base URL is required for a custom DeepSeek provider.")
 })
 
+it("rejects a storage namespace when the engine would own the object's alarm", async () => {
+	const unexpected = () => {
+		throw new Error("Invalid recovery configuration must not open storage.")
+	}
+	const options = {
+		storage: {
+			kv: { get: unexpected, put: unexpected },
+			list: unexpected,
+			sync: unexpected,
+			transactionSync: unexpected,
+			setAlarm: unexpected,
+		},
+		sessionId: "named",
+		operationNamespace: "shared",
+		first: firstTurn,
+		apiKey: "fixture",
+		baseUrl: null,
+		tools: noTools,
+	}
+	await expect(Reflect.apply(openDeepSeekSession, undefined, [options])).rejects.toThrow(
+		"requires host-owned alarm recovery",
+	)
+})
+
 it.each(["standalone", "legacy", "explicit"] as const)(
 	"restores the native conversation and preserves %s request routing",
 	async (mode) => {
