@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Define harness tool inputs with JSON Schema or Standard JSON Schema converters such as Zod. The harness validates the original JSON arguments before requesting approval or calling the tool.
+
 ## 0.0.6
 
 - Preserve the dispatch and fetch hooks installed by existing `/transport` callers. Engines configured with their own request hooks use those settings.

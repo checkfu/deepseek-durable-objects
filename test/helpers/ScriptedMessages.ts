@@ -1,4 +1,4 @@
-type Tool = { id: string; name: string }
+type Tool = { id: string; name: string; input?: Record<string, unknown> }
 type Answer = ({ text: string } | { tool: string } | { tools: ReadonlyArray<Tool> }) & {
 	refusal?: "complete" | "incomplete" | undefined
 	reasoning?: string
@@ -15,9 +15,9 @@ export const scriptedMessage = (request: number, answer: Answer): Response => {
 	const content =
 		"text" in answer
 			? [{ start: { type: "text", text: "" }, delta: { type: "text_delta", text: answer.text } }]
-			: tools.map(({ id, name }) => ({
+			: tools.map(({ id, name, input }) => ({
 					start: { type: "tool_use", id, name, input: {} },
-					delta: { type: "input_json_delta", partial_json: "{}" },
+					delta: { type: "input_json_delta", partial_json: JSON.stringify(input ?? {}) },
 				}))
 	const blocks =
 		reasoning === undefined

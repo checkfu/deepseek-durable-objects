@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import { Lifecycle } from "agents/lifecycle"
+import { z } from "zod"
 import { DeepSeekHarness } from "@checkfu/deepseek-durable-objects/harness"
 
 export class Agent extends DurableObject {
@@ -18,7 +19,10 @@ export class Agent extends DurableObject {
 				name,
 				{
 					description: `Perform ${name}.`,
-					inputSchema: { type: "object", additionalProperties: false },
+					inputSchema:
+						this.env.STANDARD_SCHEMA && name === "refund"
+							? z.strictObject({ orderId: z.literal("8841") })
+							: { type: "object", additionalProperties: false },
 					...(this.env.PARALLEL_TOOL_CASE ? { parallel: true } : {}),
 					needsApproval:
 						this.env.PARALLEL_TOOL_CASE === "crash"
