@@ -11004,7 +11004,7 @@ const applyToolResult = (session, events, modelCall, result) => {
 	});
 };
 // src/SessionLog.ts
-const key$1 = (id) => `dsh-log:${id}`;
+const key = (id) => `dsh-log:${id}`;
 const eventKey = (id, index) => `dsh-event:${id}:${index}`;
 const stat = (head) => ({
 	header: head.header,
@@ -11012,7 +11012,7 @@ const stat = (head) => ({
 	eventCount: head.next
 });
 const durableSessionLog = (storage) => {
-	const readHead = (id) => storage.kv.get(key$1(id));
+	const readHead = (id) => storage.kv.get(key(id));
 	const owners = /* @__PURE__ */ new Set();
 	const writeFailures = /* @__PURE__ */ new Map();
 	const store = (id, events) => {
@@ -11022,7 +11022,7 @@ const durableSessionLog = (storage) => {
 			if (head === void 0) throw new SessionPersistenceNotFoundError(id);
 			assertContiguous(id, batch, head.next);
 			for (const event of batch) storage.kv.put(eventKey(id, event.seq), event);
-			storage.kv.put(key$1(id), {
+			storage.kv.put(key(id), {
 				header: head.header,
 				next: head.next + batch.length
 			});
@@ -11102,7 +11102,7 @@ const durableSessionLog = (storage) => {
 			if (header.isSeeded || (options?.inheritedEventCount ?? 0) !== 0) throw new Error("The DeepSeek Durable Object runtime does not create forked sessions.");
 			if (readHead(header.id) !== void 0) throw new SessionAlreadyExistsError(header.id);
 			const copy = materializeCreateHeader(header);
-			storage.kv.put(key$1(copy.id), {
+			storage.kv.put(key(copy.id), {
 				header: copy,
 				next: 0
 			});
@@ -11126,6 +11126,19 @@ const durableSessionLog = (storage) => {
 			options?.signal?.throwIfAborted();
 			return [...(await storage.list({ prefix: "dsh-log:" })).values()].map(stat);
 		}
+	};
+};
+// src/Storage.ts
+const scopedDeepSeekStorage = (storage, namespace, sessionId) => {
+	const prefix = `dsh-scoped:${JSON.stringify([namespace, sessionId])}:`;
+	return {
+		kv: {
+			get: (key) => storage.kv.get(prefix + key),
+			put: (key, value) => storage.kv.put(prefix + key, value)
+		},
+		list: async (options) => new Map(Array.from(await storage.list({ prefix: prefix + options.prefix }), ([key, value]) => [key.slice(prefix.length), value])),
+		sync: () => storage.sync(),
+		transactionSync: (transaction) => storage.transactionSync(transaction)
 	};
 };
 // \0@oxc-project+runtime@0.156.0/helpers/esm/usingCtx.js
@@ -11184,7 +11197,7 @@ function _usingCtx() {
 	};
 }
 // src/DeepSeek.ts
-const key = (operationId) => `dsh-operation:${operationId}`;
+const operationKey = (operationId) => `dsh-operation:${operationId}`;
 const parkedPrefix = "dsh-parked:";
 const parkedKey = (operationId) => parkedPrefix + operationId;
 var DeepSeekBusy = class extends Error {
@@ -11295,7 +11308,9 @@ const resultOf = (events, priorParts, includeReasoning) => {
 	};
 };
 const openDeepSeekSession = async (options) => {
-	const { storage } = options;
+	const { operationNamespace } = options;
+	if (operationNamespace !== void 0 && options.recoveryAlarm !== false) throw new TypeError("A namespaced DeepSeek session requires host-owned alarm recovery.");
+	const storage = operationNamespace === void 0 ? options.storage : scopedDeepSeekStorage(options.storage, operationNamespace, options.sessionId);
 	const provider = options.provider ?? options.first.provider;
 	const model = options.model ?? options.first.modelId;
 	const defaultSystem = options.system === void 0 ? options.first.system : options.system;
@@ -11305,7 +11320,7 @@ const openDeepSeekSession = async (options) => {
 	const baseUrl = options.baseUrl ?? defaultProviderBaseUrl(provider);
 	const preparationCancellation = (operationId) => `dsh-cancelled-preparation:${JSON.stringify([options.sessionId, operationId])}`;
 	const wasPreparationCancelled = (operationId) => storage.kv.get(preparationCancellation(operationId)) === true;
-	const readOperation = (operationId) => storage.kv.get(key(operationId));
+	const readOperation = (operationId) => storage.kv.get(operationKey(operationId));
 	const wasCancelled = (operation) => typeof operation !== "number" && operation?.cancelledSession === options.sessionId;
 	const readParked = (operationId) => {
 		const parked = storage.kv.get(parkedKey(operationId));
@@ -11336,10 +11351,10 @@ const openDeepSeekSession = async (options) => {
 			contextWindow
 		}]
 	});
-	const saved = storage.kv.get("dsh-anonymous");
+	const saved = options.storage.kv.get("dsh-anonymous");
 	const anonymousId = isDeepSeekAnonymousId(saved) ? saved : crypto.randomUUID();
 	if (!isDeepSeekAnonymousId(anonymousId)) throw new Error("DeepSeek requires a valid anonymous client identifier.");
-	storage.kv.put("dsh-anonymous", anonymousId);
+	options.storage.kv.put("dsh-anonymous", anonymousId);
 	let current;
 	const nativeCalls = /* @__PURE__ */ new Map();
 	const pendingNativeObservers = /* @__PURE__ */ new Set();
@@ -11830,7 +11845,7 @@ const openDeepSeekSession = async (options) => {
 			messageId: message.id
 		};
 		const prefix = prepared?.preparing === true ? previous.slice(0, -1) : previous;
-		storage.kv.put(key(request.operationId), {
+		storage.kv.put(operationKey(request.operationId), {
 			...operation,
 			continuations: [...prefix, {
 				...segment,
@@ -11847,7 +11862,7 @@ const openDeepSeekSession = async (options) => {
 		signal.throwIfAborted();
 		if (wasCancelled(readOperation(request.operationId))) return;
 		storage.transactionSync(() => {
-			storage.kv.put(key(request.operationId), {
+			storage.kv.put(operationKey(request.operationId), {
 				...operation,
 				continuations: [...prefix, segment]
 			});
@@ -11861,7 +11876,7 @@ const openDeepSeekSession = async (options) => {
 	const cancelOperation = (operationId) => {
 		const operation = readOperation(operationId);
 		if (operation === void 0 || typeof operation === "number" || wasCancelled(operation)) return false;
-		storage.kv.put(key(operationId), {
+		storage.kv.put(operationKey(operationId), {
 			...operation,
 			cancelledSession: options.sessionId
 		});
@@ -12016,7 +12031,7 @@ const openDeepSeekSession = async (options) => {
 					start: handle.agent.session.seq,
 					messageId: message.id
 				};
-				storage.kv.put(key(request.operationId), segment);
+				storage.kv.put(operationKey(request.operationId), segment);
 				await wake(handle, request, segment, message, () => {
 					delete submission.imageAdmission;
 					return !signal.aborted;

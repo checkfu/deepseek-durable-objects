@@ -11,3 +11,6 @@ export interface DeepSeekStorage {
     readonly transactionSync: <Value>(transaction: () => Value) => Value;
     readonly setAlarm: (time: number) => Promise<void>;
 }
+type AlarmFreeStorage = Omit<DeepSeekStorage, "setAlarm">;
+export declare const scopedDeepSeekStorage: (storage: AlarmFreeStorage, namespace: string, sessionId: string) => AlarmFreeStorage;
+export {};
