@@ -3,6 +3,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 import { expect, it } from "vitest"
+import { z } from "zod"
+import type { DeepSeekHarnessTool } from "../src/HarnessTypes.ts"
 import { bundleWorkerdFixture } from "./helpers/BundleWorkerd.ts"
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
 import type { SessionEvent, SessionWatch } from "agents/experimental/channels"
@@ -18,6 +20,7 @@ type Bindings = {
 	MISSING_KEY?: boolean
 	PARALLEL_TOOL_CASE?: "approval" | "crash"
 	REPLAY_SAFE?: boolean
+	STANDARD_SCHEMA?: boolean
 	PROVIDER?: "openrouter" | "deepseek"
 }
 type Session = {
@@ -273,6 +276,59 @@ it("closes a stalled watcher and lets it reconnect from the committed transcript
 		},
 	)
 }, 30_000)
+
+it("advertises and validates a Zod tool schema before approval", async () => {
+	const refundInput = z.strictObject({
+		orderId: z.literal("8841"),
+	}) satisfies DeepSeekHarnessTool["inputSchema"]
+	await withHarness(
+		(body, index) => {
+			if (index === 1 || index === 3) {
+				const request = JSON.parse(body)
+				expect(
+					request.tools.find(({ name }: { name: string }) => name === "refund").input_schema,
+				).toMatchObject({
+					type: "object",
+					properties: {
+						orderId: { const: refundInput.shape.orderId.value },
+					},
+					required: ["orderId"],
+				})
+				return {
+					tools: [
+						{
+							id: "refund-" + index,
+							name: "refund",
+							input: { orderId: index === 1 ? "bad" : "8841" },
+						},
+					],
+				}
+			}
+			if (index === 2) expect(body).toContain("Invalid tool input.")
+			if (index === 4) expect(body).toContain("refund was executed.")
+			return { text: "Settled." }
+		},
+		async ({ request, restart, upstream }) => {
+			await request("submit/invalid", "Try the invalid refund.")
+			expect(await request("wait/invalid")).toMatchObject({ status: "done" })
+			expect(await request("approvals")).toEqual([])
+			expect(await request("stats")).toMatchObject({ refunds: 0 })
+			await request("submit/valid", "Try the valid refund.")
+			expect(await request("wait/valid")).toMatchObject({
+				status: "unanswered",
+				reason: "awaiting_approval",
+				approvals: [{ toolName: "refund", input: { orderId: "8841" } }],
+			})
+			await restart({ STANDARD_SCHEMA: true })
+			const [call] = (await request("approvals")) as Approval[]
+			await request("submit/approve", approval(call!))
+			expect(await request("wait/approve")).toMatchObject({ status: "done" })
+			expect(await request("stats")).toMatchObject({ refunds: 1 })
+			expect(upstream).toHaveLength(4)
+		},
+		{ STANDARD_SCHEMA: true },
+	)
+})
 
 it("resumes a saved approval before a queued follow-up without re-sending the prompt", async () => {
 	await withHarness(

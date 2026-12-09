@@ -29,6 +29,7 @@ Deploy with plain Wrangler. The [approval starter](examples/harness-worker/) inc
 
 - Started model requests are sent once. Workerd recovered a hard-stopped request in about 29 seconds and reported it as interrupted. [Recovery tests](test/Harness.test.ts)
 - Approvals survive restarts. Started tools run again only when explicitly marked safe for replay at both admission and recovery. Pass the supplied `AbortSignal` to tool callbacks. [Approval and replay tests](test/Harness.test.ts)
+- Tool inputs accept JSON Schema or a [Standard JSON Schema](https://standardschema.dev/json-schema) converter such as a Zod object.
 - The package bundles the pinned release candidate of DeepSeek's open-source harness. The adapter sends a stable per-object identifier in `x-deepseek-harness-user-id`.
 
 This release supports one session per object. It uses the experimental Cloudflare Agents harness interface. [Pi](https://developers.cloudflare.com/agents/harnesses/pi/) · [OpenCode](https://developers.cloudflare.com/agents/harnesses/opencode/)

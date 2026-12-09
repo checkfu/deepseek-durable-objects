@@ -1,9 +1,23 @@
 import type { HarnessInput, HarnessSession, OperationResult, Receipt, SubmitOptions, ToolAnswer } from "agents/experimental/channels";
 import type { DeepSeekFailure, Usage } from "./Types.ts";
 import type { JsonObject } from "./Json.ts";
+export interface DeepSeekStandardToolSchema {
+    readonly "~standard": {
+        readonly version: 1;
+        readonly vendor: string;
+        readonly jsonSchema: {
+            readonly input: (options: {
+                readonly target: "draft-07";
+            }) => Record<string, unknown>;
+        };
+    };
+}
 export interface DeepSeekHarnessTool {
     readonly description: string;
-    readonly inputSchema: JsonObject;
+    /** JSON Schema or a Standard JSON Schema converter such as a Zod object.
+     * The generated schema validates the original arguments used for approval and execution.
+     */
+    readonly inputSchema: JsonObject | DeepSeekStandardToolSchema;
     readonly needsApproval?: boolean | ((input: JsonObject) => boolean | Promise<boolean>);
     readonly replay?: "safe" | "unsafe";
     /** Allow concurrent calls for tools that don't change shared state. A tool that can require approval stays serial. */

@@ -14,6 +14,8 @@ import type {
 	TranscriptMessage,
 } from "agents/experimental/channels"
 import { openDeepSeekSession } from "./DeepSeek.ts"
+import { decodeJsonObject } from "./Json.ts"
+import type { JsonObject } from "./Json.ts"
 import type {
 	DeepSeekToolCall,
 	DeepSeekToolOutcome,
@@ -26,8 +28,42 @@ import type {
 	DeepSeekApproval,
 	DeepSeekHarnessOptions,
 	DeepSeekHarnessSession,
+	DeepSeekHarnessTool,
+	DeepSeekStandardToolSchema,
 	DeepSeekOperationResult,
 } from "./HarnessTypes.ts"
+
+type PreparedTool = {
+	readonly definition: DeepSeekHarnessTool
+	readonly parameters: JsonObject
+	readonly validator: Validator
+}
+
+const standardConverter = (schema: DeepSeekHarnessTool["inputSchema"]) => {
+	const standard = schema["~standard"]
+	if (typeof standard !== "object" || standard === null || !("jsonSchema" in standard)) return
+	const converter = standard.jsonSchema
+	if (typeof converter !== "object" || converter === null || !("input" in converter)) return
+	if (typeof converter.input !== "function") return
+	if (!("version" in standard) || standard.version !== 1) {
+		throw new TypeError("Unsupported Standard JSON Schema version.")
+	}
+	return converter as DeepSeekStandardToolSchema["~standard"]["jsonSchema"]
+}
+
+const prepareTool = (tool: DeepSeekHarnessTool): PreparedTool => {
+	const schema = tool.inputSchema
+	const converter = standardConverter(schema)
+	const parameters =
+		converter === undefined
+			? decodeJsonObject(schema)
+			: decodeJsonObject(converter.input({ target: "draft-07" }))
+	return {
+		definition: tool,
+		parameters,
+		validator: new Validator(parameters, converter === undefined ? undefined : "7"),
+	}
+}
 
 type Result =
 	| Omit<Extract<DeepSeekOperationResult, { status: "done" }>, "operationId" | "session">
@@ -166,7 +202,7 @@ export class DeepSeekHarness
 		list: async () => [{ id: root, busy: await this.busy() }],
 	}
 	readonly #options: DeepSeekHarnessOptions
-	readonly #validators: ReadonlyMap<string, Validator>
+	readonly #tools: ReadonlyMap<string, PreparedTool>
 	readonly #waiters = new Map<string, Set<(result: DeepSeekOperationResult) => void>>()
 	readonly #watchers = new Set<(event: SessionEvent) => void>()
 	#engine: Promise<Engine> | undefined
@@ -178,11 +214,8 @@ export class DeepSeekHarness
 	constructor(options: DeepSeekHarnessOptions) {
 		super("deepseek-harness")
 		this.#options = options
-		this.#validators = new Map(
-			Object.entries(options.tools ?? {}).map(([name, tool]) => [
-				name,
-				new Validator(tool.inputSchema),
-			]),
+		this.#tools = new Map(
+			Object.entries(options.tools ?? {}).map(([name, tool]) => [name, prepareTool(tool)]),
 		)
 	}
 
@@ -699,10 +732,10 @@ export class DeepSeekHarness
 				...(options.fetchUpstream === undefined ? {} : { fetchUpstream: options.fetchUpstream }),
 				tools: {
 					list: async () =>
-						Object.entries(options.tools ?? {}).map(([name, tool]) => ({
+						Array.from(this.#tools, ([name, { definition: tool, parameters }]) => ({
 							name,
 							description: tool.description,
-							parameters: tool.inputSchema,
+							parameters,
 							...(tool.parallel === true &&
 							(tool.needsApproval === undefined || tool.needsApproval === false)
 								? { parallel: true as const }
@@ -728,17 +761,20 @@ export class DeepSeekHarness
 		const key = `${prefix}tool:${approvalId}`
 		const receipt = this.#kv.get<ToolReceipt>(key)
 		if (receipt?.result !== undefined) return receipt.result
-		const tool = this.#options.tools?.[call.name]
-		const validator = this.#validators.get(call.name)
+		const prepared = this.#tools.get(call.name)
 		if (
 			receipt !== undefined &&
-			(receipt.replaySafe !== true || tool?.replay !== "safe" || receipt.attempts >= 3)
+			(receipt.replaySafe !== true ||
+				prepared?.definition.replay !== "safe" ||
+				receipt.attempts >= 3)
 		) {
 			this.lifecycle.events.emit("deepseek:tool-replay-prevented", { approvalId })
 			return completedTool("The tool was interrupted and may have run.", true)
 		}
-		if (tool === undefined || validator === undefined) return completedTool("Unknown tool.", true)
-		if (!validator.validate(call.arguments).valid) return completedTool("Invalid tool input.", true)
+		if (prepared === undefined) return completedTool("Unknown tool.", true)
+		if (!prepared.validator.validate(call.arguments).valid)
+			return completedTool("Invalid tool input.", true)
+		const tool = prepared.definition
 		const decision = this.#kv.get<Extract<ToolAnswer, { type: "approval" }>>(
 			this.#decisionKey(approvalId),
 		)
