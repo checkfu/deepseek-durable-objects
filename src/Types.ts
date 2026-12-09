@@ -231,6 +231,7 @@ export interface DeepSeekSessionOptions<
 	Action extends object,
 > extends DeepSeekSessionConfiguration<Request, Action> {
 	readonly recoveryAlarm?: true
+	readonly operationNamespace?: never
 	readonly storage: DeepSeekStorage
 }
 
@@ -240,5 +241,7 @@ export interface DeepSeekAlarmFreeSessionOptions<
 	Action extends object,
 > extends DeepSeekSessionConfiguration<Request, Action> {
 	readonly recoveryAlarm: false
+	/** Isolate stored sessions by this namespace and sessionId. Keep both stable when reopening. */
+	readonly operationNamespace?: string
 	readonly storage: Omit<DeepSeekStorage, "setAlarm">
 }

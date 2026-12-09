@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run isolated engine sessions in shared Durable Object storage with an operation namespace and host-owned alarm recovery.
+
 - Define harness tool inputs with JSON Schema or Standard JSON Schema converters such as Zod. The harness validates the original JSON arguments before requesting approval or calling the tool.
 
 ## 0.0.6

@@ -15,6 +15,8 @@ The engine stores bytes under session-scoped `dsh-image:` keys and cancelled ima
 
 Call `submit` and `settle` with the same operation ID. Drive recovery through the object's alarm, or set `recoveryAlarm: false` if the host owns recovery. Use `modelRequests` for accounting and `fetchUpstream` for custom transport. Set `whenParked: "reject"` to refuse new prompts while an approval waits.
 
+To run several logical sessions in one Durable Object, give each runtime a unique pair of `operationNamespace` and `sessionId` values. Preserve the pair on reopen and let the host own recovery with `recoveryAlarm: false`. Leave the namespace unset for existing sessions that use the original storage keys. The anonymous identifier sent to DeepSeek remains shared by sessions in the same object.
+
 Read `totalUsage` for the whole operation and `usage` for the latest segment. An interrupted turn reports its cause and any saved partial text. Preview text is provisional until the turn settles.
 
 Set `includeReasoning: true` to read the provider's reasoning as `reasoningText` on a finished operation. The field includes reasoning from segments before an approval and is absent when the provider returned none.
