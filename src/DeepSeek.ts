@@ -809,21 +809,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 	) => {
 		const active = () => current?.request === request
 		const openRequestObserver = options.modelRequests?.(request, active)
-		// The legacy transformer uses the public wire shape. Upstream brands do not exist at runtime.
-		const legacy =
-			openRequestObserver === undefined
-				? (options.recordRequests?.(request, active) as RecordNativeStream | undefined)
-				: undefined
 		if (beforeDispatch !== undefined && !beforeDispatch()) return
 		current = {
 			request,
 			handle,
 			start: segment.start,
 			toolSequences: new Map(),
-			recordStream:
-				legacy === undefined
-					? (chunks) => scopedStream(chunks, openRequestObserver?.())
-					: (chunks) => scopedStream(legacy(chunks), undefined),
+			recordStream: (chunks) => scopedStream(chunks, openRequestObserver?.()),
 		}
 		try {
 			handle.agent.followup(message)

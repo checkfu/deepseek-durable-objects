@@ -5,7 +5,6 @@
 		"src/DeepSeek.ts",
 		"src/NativeTools.ts",
 		"src/WorkerdTransport.ts",
-		"src/WorkerdBuild.ts",
 		"scripts/*.mjs",
 		"examples/*/worker.{ts,mjs}",
 		"test/fixtures/*.mts"

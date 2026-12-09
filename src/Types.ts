@@ -219,11 +219,6 @@ interface DeepSeekSessionConfiguration<Request extends DeepSeekTurn, Action exte
 		request: Request,
 		active: () => boolean,
 	) => () => DeepSeekRequestObserver
-	/** @deprecated Use modelRequests, which takes precedence when both hooks are supplied. */
-	readonly recordRequests?: (
-		request: Request,
-		active: () => boolean,
-	) => (source: AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>
 }
 
 export interface DeepSeekSessionOptions<

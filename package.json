@@ -38,10 +38,6 @@
 			"types": "./dist/WorkerdTransport.d.ts",
 			"default": "./dist/WorkerdTransport.js"
 		},
-		"./workerd": {
-			"types": "./dist/WorkerdBuild.d.ts",
-			"default": "./dist/WorkerdBuild.js"
-		},
 		"./package.json": "./package.json"
 	},
 	"scripts": {

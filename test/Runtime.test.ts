@@ -98,7 +98,6 @@ it("rejects a storage namespace when the engine would own the object's alarm", a
 it.each(["standalone", "legacy", "explicit"] as const)(
 	"restores the native conversation and preserves %s request routing",
 	async (mode) => {
-		let chunks = 0
 		let legacyDispatches = 0
 		let explicitDispatches = 0
 		const requests: Array<string> = []
@@ -161,23 +160,9 @@ it.each(["standalone", "legacy", "explicit"] as const)(
 					system: "Use this session policy.",
 					recoveryAlarm: false,
 					baseUrl: `http://127.0.0.1:${address.port}`,
-					...(mode === "legacy"
-						? {
-								recordRequests: () =>
-									async function* (source) {
-										for await (const chunk of source) {
-											chunks++
-											yield chunk
-										}
-									},
-							}
-						: {}),
 					...(mode === "explicit"
 						? {
 								fetchUpstream: markHost("explicit"),
-								recordRequests: () => {
-									throw new Error("The explicit observer must own dispatch.")
-								},
 								modelRequests: () => () => ({
 									dispatch: (send: () => Promise<Response>) => {
 										explicitDispatches++
@@ -207,7 +192,6 @@ it.each(["standalone", "legacy", "explicit"] as const)(
 			expect(hostHeaders).toEqual(mode === "standalone" ? [undefined, undefined] : [mode, mode])
 			expect(legacyDispatches).toBe(mode === "legacy" ? 2 : 0)
 			expect(explicitDispatches).toBe(mode === "explicit" ? 2 : 0)
-			if (mode === "legacy") expect(chunks).toBeGreaterThan(0)
 			for (const request of requests) {
 				expect(JSON.parse(request)).toMatchObject({
 					model: "deepseek-flash",
