@@ -1,4 +1,5 @@
 import { n as openDeepSeekSession, r as DeepSeekImageAdmissionError, t as DeepSeekBusy } from "./DeepSeek-CV4JSQt2.js";
+import { a as decodeJsonObject } from "./WorkerdTransport-BnKt2ApS.js";
 import { isDurableObjectMemoryLimitReset } from "agents";
 import { LifecycleCapability } from "agents/lifecycle";
 // node_modules/@cfworker/json-schema/dist/esm/deep-compare-strict.js
@@ -882,6 +883,25 @@ var DeepSeekHarnessNotSupported = class extends Error {
 	name = "DeepSeekHarnessNotSupported";
 };
 // src/Harness.ts
+const standardConverter = (schema) => {
+	const standard = schema["~standard"];
+	if (typeof standard !== "object" || standard === null || !("jsonSchema" in standard)) return;
+	const converter = standard.jsonSchema;
+	if (typeof converter !== "object" || converter === null || !("input" in converter)) return;
+	if (typeof converter.input !== "function") return;
+	if (!("version" in standard) || standard.version !== 1) throw new TypeError("Unsupported Standard JSON Schema version.");
+	return converter;
+};
+const prepareTool = (tool) => {
+	const schema = tool.inputSchema;
+	const converter = standardConverter(schema);
+	const parameters = converter === void 0 ? decodeJsonObject(schema) : decodeJsonObject(converter.input({ target: "draft-07" }));
+	return {
+		definition: tool,
+		parameters,
+		validator: new Validator(parameters, converter === void 0 ? void 0 : "7")
+	};
+};
 const prefix = "deepseek-harness:";
 const operationKey = (id) => `${prefix}op:${id}`;
 const seenKey = (id) => `${prefix}seen:${id}`;
@@ -975,7 +995,7 @@ var DeepSeekHarness = class extends LifecycleCapability {
 		}]
 	};
 	#options;
-	#validators;
+	#tools;
 	#waiters = /* @__PURE__ */ new Map();
 	#watchers = /* @__PURE__ */ new Set();
 	#engine;
@@ -986,7 +1006,7 @@ var DeepSeekHarness = class extends LifecycleCapability {
 	constructor(options) {
 		super("deepseek-harness");
 		this.#options = options;
-		this.#validators = new Map(Object.entries(options.tools ?? {}).map(([name, tool]) => [name, new Validator(tool.inputSchema)]));
+		this.#tools = new Map(Object.entries(options.tools ?? {}).map(([name, tool]) => [name, prepareTool(tool)]));
 	}
 	get #storage() {
 		return this.lifecycle.storage;
@@ -1457,10 +1477,10 @@ var DeepSeekHarness = class extends LifecycleCapability {
 			...options.maxTokens === void 0 ? {} : { maxTokens: options.maxTokens },
 			...options.fetchUpstream === void 0 ? {} : { fetchUpstream: options.fetchUpstream },
 			tools: {
-				list: async () => Object.entries(options.tools ?? {}).map(([name, tool]) => ({
+				list: async () => Array.from(this.#tools, ([name, { definition: tool, parameters }]) => ({
 					name,
 					description: tool.description,
-					parameters: tool.inputSchema,
+					parameters,
 					...tool.parallel === true && (tool.needsApproval === void 0 || tool.needsApproval === false) ? { parallel: true } : {}
 				})),
 				call: (turn, call, signal, { sequence }) => this.#tool(turn, call, sequence, signal)
@@ -1478,14 +1498,14 @@ var DeepSeekHarness = class extends LifecycleCapability {
 		const key = `${prefix}tool:${approvalId}`;
 		const receipt = this.#kv.get(key);
 		if (receipt?.result !== void 0) return receipt.result;
-		const tool = this.#options.tools?.[call.name];
-		const validator = this.#validators.get(call.name);
-		if (receipt !== void 0 && (receipt.replaySafe !== true || tool?.replay !== "safe" || receipt.attempts >= 3)) {
+		const prepared = this.#tools.get(call.name);
+		if (receipt !== void 0 && (receipt.replaySafe !== true || prepared?.definition.replay !== "safe" || receipt.attempts >= 3)) {
 			this.lifecycle.events.emit("deepseek:tool-replay-prevented", { approvalId });
 			return completedTool("The tool was interrupted and may have run.", true);
 		}
-		if (tool === void 0 || validator === void 0) return completedTool("Unknown tool.", true);
-		if (!validator.validate(call.arguments).valid) return completedTool("Invalid tool input.", true);
+		if (prepared === void 0) return completedTool("Unknown tool.", true);
+		if (!prepared.validator.validate(call.arguments).valid) return completedTool("Invalid tool input.", true);
+		const tool = prepared.definition;
 		const decision = this.#kv.get(this.#decisionKey(approvalId));
 		const needs = tool.needsApproval;
 		if ((typeof needs === "function" ? await this.lifecycle.runInHostContext(() => needs(call.arguments)) : needs) === true && decision === void 0) return {
