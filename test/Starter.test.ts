@@ -225,7 +225,7 @@ it("runs a packed approval Worker in plain Wrangler and keeps approval after res
 		)
 		const script = await build(example, 900_000)
 		const config = JSON.parse(await readFile(join(example, "wrangler.jsonc"), "utf8"))
-		const requests: string[] = []
+		const requests: Array<string> = []
 		const open = (authenticated: boolean) =>
 			new Miniflare(
 				convertV4MiniflareOptions({
@@ -244,8 +244,9 @@ it("runs a packed approval Worker in plain Wrangler and keeps approval after res
 					outboundService: async (request) => {
 						expect(request.url).toBe("https://api.deepseek.com/anthropic/v1/messages")
 						requests.push(await request.text())
-						if (requests.length !== 1)
+						if (requests.length !== 1) {
 							return scriptedMessage(2, { text: "The simulated refund was recorded." })
+						}
 						const response = scriptedMessage(1, { tool: "refund" })
 						const argumentsJson = JSON.stringify(JSON.stringify({ orderId: "8841", amount: 42 }))
 						const body = (await response.text()).replace(
@@ -386,8 +387,9 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
 							body: await request.text(),
 							beta: request.headers.get("anthropic-beta") ?? "",
 						})
-						if (options.succeed === true)
+						if (options.succeed === true) {
 							return scriptedMessage(writes.length, { text: "Image accepted." })
+						}
 						return Response.json(
 							{
 								type: "error",
@@ -479,10 +481,10 @@ it("runs the packed vision engine in plain Wrangler with no Files request or ret
 		expect(
 			writes.every(({ url, beta }) => url.endsWith("/messages") && !beta.includes("files-api")),
 		).toBe(true)
-		const imagesIn = (payload: string) =>
-			JSON.parse(payload).messages.flatMap(({ content }: { content: [{ type: string }] }) =>
-				content.filter(({ type }) => type === "image"),
-			)
+		const imagesIn = (payload: string) => {
+			const sent: { messages: Array<{ content: Array<{ type: string }> }> } = JSON.parse(payload)
+			return sent.messages.flatMap(({ content }) => content.filter(({ type }) => type === "image"))
+		}
 		expect(writes.slice(1).map(({ body }) => imagesIn(body).length)).toEqual([1, 2, 2])
 		expect(writes.at(-1)?.body).toContain("Ask for confirmation first.")
 		await worker.dispose()

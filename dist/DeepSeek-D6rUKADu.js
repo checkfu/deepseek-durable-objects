@@ -10960,7 +10960,8 @@ const interruptedModelCalls = (events) => {
 	for (const event of events) {
 		if (event.type !== "tool/result" || event.data.error?.code !== "TOOL_OUTCOME_UNKNOWN") continue;
 		const source = event.sourceEventSeqs;
-		const call = source?.length === 1 ? calls.get(source[0]) : void 0;
+		const [only] = source ?? [];
+		const call = source?.length === 1 && only !== void 0 ? calls.get(only) : void 0;
 		if (call === void 0 || call.data.callId !== event.data.message.toolCallId || call.data.turn !== event.data.turn || call.data.step !== event.data.step) return [];
 		pending.push(call);
 		calls.delete(call.seq);
@@ -11342,6 +11343,11 @@ const resultOf = (events, priorParts, includeReasoning) => {
 		totalUsage: addUsage(prior, usage)
 	};
 };
+const imageToolFailure = (text, notice) => ({
+	kind: "result",
+	text: text === "" ? notice : `${text}\n${notice}`,
+	isError: true
+});
 const openDeepSeekSession = async (options) => {
 	const { operationNamespace } = options;
 	if (operationNamespace !== void 0 && options.recoveryAlarm !== false) throw new TypeError("A namespaced DeepSeek session requires host-owned alarm recovery.");
@@ -11564,11 +11570,6 @@ const openDeepSeekSession = async (options) => {
 			}
 		});
 	};
-	const imageToolFailure = (text, notice) => ({
-		kind: "result",
-		text: text === "" ? notice : `${text}\n${notice}`,
-		isError: true
-	});
 	const prepareToolResult = async ({ text, isError, images: input }, signal) => {
 		if (input === void 0 || input.length === 0) return {
 			kind: "result",
@@ -11941,14 +11942,12 @@ const openDeepSeekSession = async (options) => {
 			await finish(live.handle);
 			cancelParked(operationId);
 		}
-		if (stopping || parked) await repairWhenIdle(new AbortController().signal)?.catch(() => {
-			console.warn("DeepSeek will retry cancelled history cleanup when the session is used.");
-		});
+		if (stopping || parked) await repairWhenIdle(new AbortController().signal)?.catch(() => void 0);
 		return stopping || parked;
 	};
 	const stageInterruptedTools = async (request, operation, recovery, callerSignal, signal) => {
 		const recover = options.tools.recover;
-		if (recover === void 0) return void 0;
+		if (recover === void 0) return;
 		const segment = latestSegment(operation);
 		const offset = operationStart(operation);
 		const history = await readLog(offset, callerSignal);
@@ -11956,7 +11955,7 @@ const openDeepSeekSession = async (options) => {
 		const end = events.at(-1)?.seq;
 		if (end === void 0 || history.slice(end - offset + 1).some((event) => event.type !== "session/end-seed")) return;
 		const calls = interruptedModelCalls(events);
-		if (calls.length === 0) return void 0;
+		if (calls.length === 0) return;
 		recovery.eligible = true;
 		if (recovery.controller.signal.aborted) {
 			cancelOperation(request.operationId);
@@ -11966,7 +11965,7 @@ const openDeepSeekSession = async (options) => {
 		const tools = [];
 		for (const { data, seq } of calls) {
 			const input = data.arguments === "" ? {} : parseJsonObject(data.arguments);
-			if (input === void 0) return void 0;
+			if (input === void 0) return;
 			const call = {
 				id: data.callId,
 				name: data.name,
@@ -11974,7 +11973,7 @@ const openDeepSeekSession = async (options) => {
 			};
 			const result = await recover(request, call, signal, { sequence: seq });
 			signal.throwIfAborted();
-			if (result === void 0) return void 0;
+			if (result === void 0) return;
 			tools.push({
 				call,
 				sequence: seq,
@@ -11983,7 +11982,7 @@ const openDeepSeekSession = async (options) => {
 			});
 		}
 		signal.throwIfAborted();
-		if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) return void 0;
+		if (wasPreparationCancelled(request.operationId) || wasCancelled(readOperation(request.operationId))) return;
 		const parked = {
 			start: operationStart(segment),
 			tools

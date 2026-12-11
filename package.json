@@ -46,12 +46,14 @@
 		"test": "vitest run --pool=threads --no-allowOnly",
 		"format": "oxfmt .",
 		"format:check": "oxfmt --check .",
-		"lint": "oxlint --deny-warnings --report-unused-disable-directives --ignore-pattern 'dist/**' .",
+		"lint": "oxlint --disable-nested-config --deny-warnings --report-unused-disable-directives .",
 		"knip": "knip --no-progress",
 		"verify": "bun run format:check && bun run lint && bun run knip && bun run build && bun run typecheck && bun run test"
 	},
 	"devDependencies": {
 		"@cfworker/json-schema": "4.1.1",
+		"@cloudflare/oxlint-config": "0.1.0",
+		"@cloudflare/workers-types": "5.20261118.1",
 		"@deepseek-ai/cordis": "4.1.0",
 		"@deepseek-ai/dsh-agent": "0.2.2-rc.5",
 		"@deepseek-ai/dsh-agent-loop": "0.2.2-rc.5",

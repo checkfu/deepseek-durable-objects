@@ -1,4 +1,6 @@
-type Tool = { id: string; name: string; input?: Record<string, unknown> }
+import type { JsonObject } from "../../src/Json.ts"
+
+type Tool = { id: string; name: string; input?: JsonObject }
 type Answer = ({ text: string } | { tool: string } | { tools: ReadonlyArray<Tool> }) & {
 	refusal?: "complete" | "incomplete" | undefined
 	reasoning?: string

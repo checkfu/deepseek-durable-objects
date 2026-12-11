@@ -1,10 +1,10 @@
-import {
+import type {
+	DeepSeekAlarmFreeSessionOptions,
+	DeepSeekSessionOptions,
+	DeepSeekStorage,
+	DeepSeekTurn,
 	openDeepSeekSession,
-	type DeepSeekAlarmFreeSessionOptions,
-	type DeepSeekSessionOptions,
-	type DeepSeekStorage,
-	type DeepSeekTurn,
-	type StreamChunk,
+	StreamChunk,
 } from "@checkfu/deepseek-durable-objects"
 import { openDeepSeekSession as engine } from "@checkfu/deepseek-durable-objects/engine"
 import { withDeepSeekDispatch } from "@checkfu/deepseek-durable-objects/transport"

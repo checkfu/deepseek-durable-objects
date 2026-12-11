@@ -24452,7 +24452,7 @@ var DurableFileSystem = class extends FileSystem {
 	async stat(target, signal) {
 		assertNotAborted(signal);
 		const info = await this.backend.stat(pathOf(target), signal);
-		if (info === void 0) return void 0;
+		if (info === void 0) return;
 		return {
 			version: versionOf(info),
 			type: info.type === "symlink" ? "other" : info.type,
@@ -24464,7 +24464,7 @@ var DurableFileSystem = class extends FileSystem {
 		const base = opts?.cwd === void 0 ? this.root : normalizePosixPath(opts.cwd, this.root);
 		const canonical = normalizePosixPath(path, base);
 		const info = await (this.backend.lstat ?? this.backend.stat)(canonical, signal);
-		if (info === void 0) return void 0;
+		if (info === void 0) return;
 		return {
 			version: versionOf(info),
 			type: info.type,
@@ -24870,7 +24870,7 @@ const compileGlobPattern = (pattern) => {
 		if (ch === "{") {
 			const close = normalized.indexOf("}", i + 1);
 			if (close !== -1) {
-				const parts = normalized.slice(i + 1, close).split(",").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+				const parts = normalized.slice(i + 1, close).split(",").map((part) => part.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`));
 				source += `(?:${parts.join("|")})`;
 				i = close + 1;
 				continue;
@@ -24884,7 +24884,7 @@ const compileGlobPattern = (pattern) => {
 				continue;
 			}
 		}
-		source += ch.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+		source += ch.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 		i += 1;
 	}
 	source += "$";
@@ -25046,7 +25046,7 @@ const registerFsSearchTools = (ctx, options, registered) => {
 				try {
 					regex = new RegExp(input.pattern, input.ignore_case === true ? "iu" : "u");
 				} catch (error) {
-					throw new Error(`Invalid regular expression "${input.pattern}": ${error instanceof Error ? error.message : String(error)}`);
+					throw new Error(`Invalid regular expression "${input.pattern}": ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 				}
 				const cwd = execution.agent === void 0 ? ctx.workingDirectory.defaultDirectory : await ctx.workingDirectory.ensure(execution.agent, execution.signal);
 				const searchPath = typeof input.path === "string" && input.path.trim() !== "" ? input.path : cwd;
@@ -25091,7 +25091,7 @@ const registerFsSearchTools = (ctx, options, registered) => {
 	}
 };
 const normalizeSkillName = (raw) => {
-	const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9-]+/gu, "-").replace(/-+/gu, "-").replace(/^-|-$/gu, "");
+	const cleaned = raw.trim().toLowerCase().replaceAll(/[^a-z0-9-]+/gu, "-").replaceAll(/-+/gu, "-").replaceAll(/^-|-$/gu, "");
 	return isSkillName(cleaned) ? cleaned : "skill";
 };
 const isHtmlContentType = (contentType) => contentType !== void 0 && /(?:text\/html|application\/xhtml\+xml)/iu.test(contentType);
@@ -25178,7 +25178,7 @@ const mountDeepSeekNativeTools = async (host, config, options) => {
 			get: async (candidate, { signal }) => {
 				const rawName = typeof candidate.locator === "string" ? candidate.locator : candidate.name;
 				const entry = await skillsBackend.get(rawName, signal);
-				if (entry === void 0) return void 0;
+				if (entry === void 0) return;
 				return {
 					name: candidate.name,
 					description: entry.description || candidate.description,
@@ -25257,8 +25257,12 @@ const mountDeepSeekNativeTools = async (host, config, options) => {
 	}
 	return { nativeToolNames: registered };
 };
+const isCordisContext = (value) => typeof value === "object" && value !== null && "plugin" in value && typeof value.plugin === "function";
 const createDeepSeekNativeTools = (config) => ({
-	mount: (host, options) => mountDeepSeekNativeTools(host, config, options),
+	mount: (host, options) => {
+		if (!isCordisContext(host)) throw new TypeError("DeepSeek native tools mount only on a DeepSeek engine host.");
+		return mountDeepSeekNativeTools(host, config, options);
+	},
 	...config.onNativeToolCall === void 0 ? {} : { onNativeToolCall: config.onNativeToolCall }
 });
 export { createDeepSeekNativeTools, normalizePosixPath };

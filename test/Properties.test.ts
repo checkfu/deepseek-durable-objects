@@ -4,7 +4,7 @@ import fc from "fast-check"
 import { expect, it } from "vitest"
 import { operationEvents, segmentEvents } from "../src/History.ts"
 import { isJsonObject, parseJsonObject } from "../src/Json.ts"
-import type { JsonObject } from "../src/Json.ts"
+import type { Json, JsonObject } from "../src/Json.ts"
 import { openRouterMessagesInit, openRouterMessagesResponse } from "../src/OpenRouterMessages.ts"
 
 const jsonObject = fc.dictionary(fc.string(), fc.jsonValue()).map((value) => value as JsonObject)
@@ -12,7 +12,8 @@ const jsonObject = fc.dictionary(fc.string(), fc.jsonValue()).map((value) => val
 it("round-trips any JSON object and never throws on any text", () => {
 	fc.assert(
 		fc.property(jsonObject, (value) => {
-			expect(parseJsonObject(JSON.stringify(value))).toEqual(JSON.parse(JSON.stringify(value)))
+			const text = JSON.stringify(value)
+			expect(parseJsonObject(text)).toEqual(JSON.parse(text))
 		}),
 	)
 	fc.assert(
@@ -35,7 +36,7 @@ it("round-trips any JSON object and never throws on any text", () => {
 
 const thinking = fc.oneof(
 	fc.constant(undefined),
-	fc.jsonValue(),
+	fc.jsonValue().map((value) => value as Json),
 	fc.record({ type: fc.constantFrom("enabled", "disabled", "adaptive") }),
 	fc.record({ type: fc.constant("enabled"), budget_tokens: fc.nat() }),
 )
@@ -43,22 +44,22 @@ const thinking = fc.oneof(
 it("rewrites only an enabled thinking type in any Messages request", () => {
 	fc.assert(
 		fc.property(jsonObject, thinking, fc.string(), (payload, mode, other) => {
-			const sent: Record<string, unknown> =
-				mode === undefined ? { ...payload } : { ...payload, thinking: mode }
+			const sent: JsonObject = mode === undefined ? { ...payload } : { ...payload, thinking: mode }
+			const body = JSON.stringify(sent)
 			const routed = openRouterMessagesInit({
 				headers: {
 					"x-deepseek-harness-user-id": "user",
 					"x-deepseek-harness-session-id": "session",
 					"x-other": other.replaceAll(/[^\w]/g, ""),
 				},
-				body: JSON.stringify(sent),
+				body,
 			})
 			const headers = new Headers(routed.headers)
 			expect(headers.has("x-deepseek-harness-user-id")).toBe(false)
 			expect(headers.has("x-deepseek-harness-session-id")).toBe(false)
 			expect(headers.get("x-other")).toBe(other.replaceAll(/[^\w]/g, ""))
 			const enabled = isJsonObject(mode) && mode["type"] === "enabled"
-			const expected = JSON.parse(JSON.stringify(sent))
+			const expected = JSON.parse(body)
 			if (enabled) {
 				expected.thinking.type = "adaptive"
 			}

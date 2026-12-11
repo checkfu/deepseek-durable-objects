@@ -2,6 +2,7 @@ import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/pro
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { rolldown } from "rolldown"
+import { spawn } from "bun"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
 const dist = resolve(root, "dist")
@@ -61,13 +62,19 @@ const writeBundle = async (input, plugins, external) => {
 const writeLicenses = async (outputs) => {
 	const directories = new Set()
 	for (const chunk of outputs) {
-		if (chunk.type !== "chunk") continue
+		if (chunk.type !== "chunk") {
+			continue
+		}
 		for (const [id, module] of Object.entries(chunk.modules)) {
-			if (module.renderedLength === 0) continue
+			if (module.renderedLength === 0) {
+				continue
+			}
 			const packagePath = id
 				.replaceAll("\\", "/")
 				.match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//u)?.[1]
-			if (packagePath !== undefined) directories.add(packagePath)
+			if (packagePath !== undefined) {
+				directories.add(packagePath)
+			}
 		}
 	}
 	const licenses = await Promise.all(
@@ -80,8 +87,9 @@ const writeLicenses = async (outputs) => {
 					? resolve(root, "scripts/licenses/cfworker-json-schema-4.1.1.md")
 					: undefined
 			const licensePath = file === undefined ? upstreamLicense : resolve(directory, file)
-			if (licensePath === undefined)
+			if (licensePath === undefined) {
 				throw new Error(`Missing bundled license for ${manifest.name}.`)
+			}
 			const license = await readFile(licensePath, "utf8")
 			return `## ${manifest.name} ${manifest.version} (${manifest.license})\n\n${license.trim()}\n`
 		}),
@@ -94,7 +102,7 @@ const writeLicenses = async (outputs) => {
 
 try {
 	await rm(dist, { recursive: true, force: true })
-	const compiler = Bun.spawn(
+	const compiler = spawn(
 		["bun", "run", "tsc", "--project", "tsconfig.build.json", "--outDir", declarations],
 		{
 			cwd: root,
@@ -102,7 +110,9 @@ try {
 			stderr: "inherit",
 		},
 	)
-	if ((await compiler.exited) !== 0) throw new Error("DeepSeek declaration emit failed.")
+	if ((await compiler.exited) !== 0) {
+		throw new Error("DeepSeek declaration emit failed.")
+	}
 	const runtime = await writeBundle(
 		inputs,
 		[deepSeekTransport],

@@ -47,9 +47,9 @@ export class Agent extends DurableObject {
 						}
 						if (this.env.PARALLEL_TOOL_CASE === "crash") {
 							signal.throwIfAborted()
-							await new Promise((resolve) =>
-								signal.addEventListener("abort", resolve, { once: true }),
-							)
+							await new Promise((resolve) => {
+								signal.addEventListener("abort", resolve, { once: true })
+							})
 							signal.throwIfAborted()
 						}
 						return `${name} was executed.`
@@ -98,7 +98,9 @@ export class Agent extends DurableObject {
 				this.watches.set(id, { watch, events })
 				watch.start(async (batch) => {
 					events.push(...batch)
-					if (request.method === "POST") await watch.closed
+					if (request.method === "POST") {
+						await watch.closed
+					}
 				})
 				return Response.json(watch.state)
 			}
@@ -126,6 +128,7 @@ export class Agent extends DurableObject {
 				return Response.json(true)
 			case "crash":
 				this.ctx.abort("Stop the fixture isolate.")
+				return new Response(null, { status: 404 })
 			default:
 				return new Response(null, { status: 404 })
 		}
