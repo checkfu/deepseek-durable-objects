@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Deprecated:** Checkfu has simplified to a single Pi Durable runtime in [`checkfu/checkfu`](https://github.com/checkfu/checkfu) (`packages/pi`). DeepSeek models remain supported in Checkfu through OpenRouter, Cloudflare Workers AI, and custom OpenAI/Anthropic-compatible provider endpoints. This standalone repository is no longer actively maintained.
+
 # DeepSeek Durable Objects
 
 Run DeepSeek's own agent loop in a SQLite Durable Object, with durable approvals and tools you control.
