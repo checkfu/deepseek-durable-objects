@@ -5,6 +5,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 import { expect, it } from "vitest"
 import { z } from "zod"
 import type { DeepSeekHarnessTool } from "../src/HarnessTypes.ts"
+import type { Json } from "../src/Json.ts"
 import { bundleWorkerdFixture } from "./helpers/BundleWorkerd.ts"
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
 import type { SessionEvent, SessionWatch } from "agents/experimental/channels"
@@ -24,9 +25,9 @@ type Bindings = {
 	PROVIDER?: "openrouter" | "deepseek"
 }
 type Session = {
-	request(path: string, body?: object | string): Promise<unknown>
+	request(path: string, body?: Json): Promise<Json>
 	restart(overrides?: Bindings): Promise<void>
-	readonly upstream: readonly string[]
+	readonly upstream: ReadonlyArray<string>
 }
 
 async function withHarness(
@@ -36,7 +37,7 @@ async function withHarness(
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "deepseek-harness-"))
 	const script = join(dir, "worker.mjs")
-	const requests: string[] = []
+	const requests: Array<string> = []
 	const open = (vars: typeof bindings) =>
 		new Miniflare(
 			convertV4MiniflareOptions({
@@ -59,7 +60,7 @@ async function withHarness(
 						expect(request.headers.get("authorization")).toBeNull()
 					}
 					const result = await respond(body, requests.length)
-					return result instanceof Response ? result : scriptedMessage(requests.length, result)
+					return "headers" in result ? result : scriptedMessage(requests.length, result)
 				},
 			}),
 		)
@@ -80,8 +81,10 @@ async function withHarness(
 								headers: { "content-type": "application/json" },
 							},
 				)
-				if (response.status !== 200) throw new Error(await response.text())
-				return response.json()
+				if (response.status !== 200) {
+					throw new Error(await response.text())
+				}
+				return (await response.json()) as Json
 			},
 			async restart(overrides = {}) {
 				await worker!.dispose()
@@ -113,7 +116,9 @@ async function holdReply(count: number, text: string, release: Promise<void>) {
 				const bytes = new TextEncoder()
 				controller.enqueue(bytes.encode(events.slice(0, boundary)))
 				await release
-				if (cancelled) return
+				if (cancelled) {
+					return
+				}
 				controller.enqueue(bytes.encode(events.slice(boundary)))
 				controller.close()
 			},
@@ -134,7 +139,7 @@ it("streams text to live and reconnecting watchers and keeps only committed mess
 			async ({ request, restart, upstream }) => {
 				await request("watch-open/early")
 				expect(await request("submit/first", "Say something.")).toMatchObject({ accepted: true })
-				const observed = () => request("watch-events/early") as Promise<SessionEvent[]>
+				const observed = () => request("watch-events/early") as Promise<Array<SessionEvent>>
 				await expect.poll(observed).toContainEqual({
 					type: "chunk",
 					chunk: { type: "text-delta", id: "0", delta: text },
@@ -151,8 +156,8 @@ it("streams text to live and reconnecting watchers and keeps only committed mess
 				const closing = { type: "run-end", operations: ["first"] }
 				await expect.poll(observed).toContainEqual(closing)
 				await expect.poll(() => request("watch-events/late")).toContainEqual(closing)
-				const earlyEvents = (await request("watch-close/early")) as SessionEvent[]
-				const lateEvents = (await request("watch-close/late")) as SessionEvent[]
+				const earlyEvents = (await request("watch-close/early")) as Array<SessionEvent>
+				const lateEvents = (await request("watch-close/late")) as Array<SessionEvent>
 				expect(
 					earlyEvents
 						.filter(
@@ -197,7 +202,7 @@ it("closes an interrupted watch part without publishing it or re-sending the mod
 			async ({ request, restart, upstream }) => {
 				await request("watch-open/live")
 				await request("submit/first", "Start a reply.")
-				const events = () => request("watch-events/live") as Promise<SessionEvent[]>
+				const events = () => request("watch-events/live") as Promise<Array<SessionEvent>>
 				await expect.poll(events).toContainEqual({
 					type: "chunk",
 					chunk: { type: "text-delta", id: "0", delta: text },
@@ -212,7 +217,7 @@ it("closes an interrupted watch part without publishing it or re-sending the mod
 				expect(detached.run).toBeUndefined()
 				await request("watch-close/detached")
 				await expect.poll(events).toContainEqual({ type: "run-end", operations: ["first"] })
-				const observed = (await request("watch-close/live")) as SessionEvent[]
+				const observed = (await request("watch-close/live")) as Array<SessionEvent>
 				expect(
 					observed
 						.filter(
@@ -284,10 +289,8 @@ it("advertises and validates a Zod tool schema before approval", async () => {
 	await withHarness(
 		(body, index) => {
 			if (index === 1 || index === 3) {
-				const request = JSON.parse(body)
-				expect(
-					request.tools.find(({ name }: { name: string }) => name === "refund").input_schema,
-				).toMatchObject({
+				const request: { tools: Array<{ name: string; input_schema: unknown }> } = JSON.parse(body)
+				expect(request.tools.find(({ name }) => name === "refund")?.input_schema).toMatchObject({
 					type: "object",
 					properties: {
 						orderId: { const: refundInput.shape.orderId.value },
@@ -304,8 +307,12 @@ it("advertises and validates a Zod tool schema before approval", async () => {
 					],
 				}
 			}
-			if (index === 2) expect(body).toContain("Invalid tool input.")
-			if (index === 4) expect(body).toContain("refund was executed.")
+			if (index === 2) {
+				expect(body).toContain("Invalid tool input.")
+			}
+			if (index === 4) {
+				expect(body).toContain("refund was executed.")
+			}
 			return { text: "Settled." }
 		},
 		async ({ request, restart, upstream }) => {
@@ -320,7 +327,7 @@ it("advertises and validates a Zod tool schema before approval", async () => {
 				approvals: [{ toolName: "refund", input: { orderId: "8841" } }],
 			})
 			await restart({ STANDARD_SCHEMA: true })
-			const [call] = (await request("approvals")) as Approval[]
+			const [call] = (await request("approvals")) as Array<Approval>
 			await request("submit/approve", approval(call!))
 			expect(await request("wait/approve")).toMatchObject({ status: "done" })
 			expect(await request("stats")).toMatchObject({ refunds: 1 })
@@ -333,7 +340,9 @@ it("advertises and validates a Zod tool schema before approval", async () => {
 it("resumes a saved approval before a queued follow-up without re-sending the prompt", async () => {
 	await withHarness(
 		(_request, index) => {
-			if (index === 1) return { tool: "refund" }
+			if (index === 1) {
+				return { tool: "refund" }
+			}
 			return { text: index === 2 ? "Refund settled." : "Follow-up settled." }
 		},
 		async ({ request, restart, upstream }) => {
@@ -352,7 +361,7 @@ it("resumes a saved approval before a queued follow-up without re-sending the pr
 			})
 			expect(upstream).toHaveLength(1)
 			await restart()
-			const [call] = (await request("approvals")) as Approval[]
+			const [call] = (await request("approvals")) as Array<Approval>
 			expect(call).toMatchObject({ toolName: "refund" })
 			await request("submit/yes", approval(call!))
 			expect(await request("wait/yes")).toMatchObject({
@@ -471,10 +480,10 @@ it("requires separate approval when the provider reuses a tool call ID", async (
 		async ({ request, upstream }) => {
 			await request("submit/first", "Resolve both calls separately.")
 			await request("wait/first")
-			const [first] = (await request("approvals")) as Approval[]
+			const [first] = (await request("approvals")) as Array<Approval>
 			await request("submit/yes", approval(first!))
 			await request("wait/yes")
-			const [second] = (await request("approvals")) as Approval[]
+			const [second] = (await request("approvals")) as Array<Approval>
 			expect(second?.approvalId).not.toBe(first?.approvalId)
 			expect(await request("stats")).toMatchObject({ refunds: 1 })
 			await request("submit/stale", approval(first!))
@@ -551,7 +560,9 @@ it("interrupts a started model request once and advances the queued prompt after
 			await sent.promise
 			await request("submit/follow-up", "Continue after the stopped turn.")
 			try {
-				await new Promise((resolve) => setTimeout(resolve, 31_000))
+				await new Promise((resolve) => {
+					setTimeout(resolve, 31_000)
+				})
 				expect(upstream).toHaveLength(1)
 				expect(await request("stats")).toMatchObject({
 					pending: [
@@ -570,7 +581,6 @@ it("interrupts a started model request once and advances the queued prompt after
 				})
 				const recoveryMs = Date.now() - started
 				expect(recoveryMs).toBeLessThanOrEqual(60_000)
-				console.info(`DeepSeek Lifecycle recovered the stopped request in ${recoveryMs} ms.`)
 				expect(await request("wait/follow-up")).toMatchObject({
 					status: "done",
 					text: "Follow-up finished.",
@@ -594,10 +604,10 @@ it.each([false, true])(
 			async ({ request, restart, upstream }) => {
 				await request("submit/first", "Please refund.")
 				await request("wait/first")
-				const [call] = (await request("approvals")) as Approval[]
+				const [call] = (await request("approvals")) as Array<Approval>
 				await request("submit/yes", approval(call!))
 				await expect
-					.poll(() => request("stats").catch(() => undefined), { timeout: 8_000 })
+					.poll(() => request("stats").catch(() => undefined), { timeout: 8000 })
 					.toMatchObject({ refunds: 1 })
 				await restart({ REPLAY_SAFE: true })
 				expect(await request("wait/yes")).toMatchObject({
@@ -639,7 +649,7 @@ it("withdraws a saved approval if its provider credential is gone", async () => 
 		async ({ request, restart, upstream }) => {
 			await request("submit/first", "Please refund the first order.")
 			await request("wait/first")
-			const [call] = (await request("approvals")) as Approval[]
+			const [call] = (await request("approvals")) as Array<Approval>
 			await restart({ MISSING_KEY: true })
 			await request("submit/yes", approval(call!))
 			expect(await request("wait/yes")).toMatchObject({
@@ -665,7 +675,7 @@ it("does not send another provider's credential when a saved turn resumes", asyn
 		async ({ request, restart, upstream }) => {
 			await request("submit/first", "Refund through OpenRouter.")
 			await request("wait/first")
-			const [call] = (await request("approvals")) as Approval[]
+			const [call] = (await request("approvals")) as Array<Approval>
 			await restart({ PROVIDER: "deepseek" })
 			await request("submit/yes", approval(call!))
 			expect(await request("wait/yes")).toMatchObject({
@@ -733,7 +743,7 @@ it("keeps two approvals distinct and does not run the denied tool", async () => 
 		async ({ request, upstream }) => {
 			await request("submit/first", "Ask for both tools.")
 			await request("wait/first")
-			const [refund, review] = (await request("approvals")) as Approval[]
+			const [refund, review] = (await request("approvals")) as Array<Approval>
 			expect(refund).toMatchObject({ toolName: "refund" })
 			expect(review).toMatchObject({ toolName: "review" })
 			expect(await request("stats")).toMatchObject({ refunds: 0, reviews: 0 })
@@ -777,7 +787,7 @@ it("never reissues a model request or either tool when overlapping calls are int
 		async ({ request, restart, upstream }) => {
 			await request("submit/first", "Start both fixture reads.")
 			await expect
-				.poll(() => request("stats"), { timeout: 8_000 })
+				.poll(() => request("stats"), { timeout: 8000 })
 				.toMatchObject({ refunds: 1, reviews: 1 })
 			expect(upstream).toHaveLength(1)
 			await expect(request("crash")).rejects.toThrow()
@@ -873,15 +883,15 @@ it("keeps reused vendor tool IDs and approval receipts scoped to their named ses
 		async ({ request, restart, upstream }) => {
 			const alpha = (await request("create", {})) as { id: string }
 			const beta = (await request("create", {})) as { id: string }
-			const call = (session: { id: string }, path: string, body?: string | object) =>
+			const call = (session: { id: string }, path: string, body?: Json) =>
 				request(path + "?named=" + encodeURIComponent(session.id), body)
 			await call(alpha, "submit/shared", "Refund alpha.")
 			await call(beta, "submit/shared", "Refund beta.")
 			expect(await call(alpha, "wait/shared")).toMatchObject({ reason: "awaiting_approval" })
 			expect(await call(beta, "wait/shared")).toMatchObject({ reason: "awaiting_approval" })
 			await restart()
-			const [alphaApproval] = (await call(alpha, "approvals")) as Approval[]
-			const [betaApproval] = (await call(beta, "approvals")) as Approval[]
+			const [alphaApproval] = (await call(alpha, "approvals")) as Array<Approval>
+			const [betaApproval] = (await call(beta, "approvals")) as Array<Approval>
 			expect(alphaApproval?.approvalId).not.toEqual(betaApproval?.approvalId)
 			await call(beta, "submit/stale", approval(alphaApproval!))
 			expect(await call(beta, "wait/stale")).toMatchObject({
@@ -926,8 +936,12 @@ it("keeps reused vendor tool IDs and approval receipts scoped to their named ses
 it("forks the native tool history without inheriting executable operations", async () => {
 	await withHarness(
 		(body, index) => {
-			if (index === 1) return { tool: "refund" }
-			if (index === 2) return { text: "Refund complete." }
+			if (index === 1) {
+				return { tool: "refund" }
+			}
+			if (index === 2) {
+				return { text: "Refund complete." }
+			}
 			expect(body).toContain("Refund the parent order.")
 			expect(body).toContain("refund was executed.")
 			expect(body).toContain("toolu_confirmation")
@@ -937,12 +951,12 @@ it("forks the native tool history without inheriting executable operations", asy
 		async ({ request, restart, upstream }) => {
 			await request("submit/original", "Refund the parent order.")
 			expect(await request("wait/original")).toMatchObject({ reason: "awaiting_approval" })
-			const [call] = (await request("approvals")) as Approval[]
+			const [call] = (await request("approvals")) as Array<Approval>
 			await request("submit/approval", approval(call!))
 			expect(await request("wait/approval")).toMatchObject({ status: "done" })
 
 			const fork = (await request("fork", {})) as { id: string }
-			const child = (path: string, body?: object) =>
+			const child = (path: string, body?: Json) =>
 				request(path + "?named=" + encodeURIComponent(fork.id), body)
 			await restart()
 			expect(await request("list")).toEqual(
@@ -973,7 +987,9 @@ it("forks the native tool history without inheriting executable operations", asy
 it("forks a parked session without publishing or executing its unfinished tool call", async () => {
 	await withHarness(
 		(body, index) => {
-			if (index === 1) return { tool: "refund" }
+			if (index === 1) {
+				return { tool: "refund" }
+			}
 			if (index === 2) {
 				expect(body).not.toContain("Private unfinished refund.")
 				expect(body).not.toContain("toolu_confirmation")
@@ -993,7 +1009,7 @@ it("forks a parked session without publishing or executing its unfinished tool c
 			await request("submit/queued", queued)
 			await expect(request("submit/duplicate", queued)).rejects.toThrow()
 			expect(await request("abort/queued")).toBe(true)
-			const [pending] = (await request("approvals")) as Approval[]
+			const [pending] = (await request("approvals")) as Array<Approval>
 
 			const fork = (await request("fork", {})) as { id: string }
 			expect(await request("approvals?named=" + fork.id)).toEqual([])

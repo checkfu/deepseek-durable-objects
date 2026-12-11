@@ -119,7 +119,9 @@ export class DurableImages extends AttachmentStore {
 				return refs.map((attachment) => ({ type: "image" as const, attachment }))
 			} catch (error) {
 				signal.throwIfAborted()
-				if (isImageAdmissionError(error)) throw invalidImage()
+				if (isImageAdmissionError(error)) {
+					throw invalidImage()
+				}
 				throw error
 			}
 		})
@@ -205,10 +207,10 @@ export class DurableImages extends AttachmentStore {
 		return entry.ref
 	}
 
-	override async saveImages(inputs: readonly SaveImageAttachment[]) {
+	override async saveImages(inputs: ReadonlyArray<SaveImageAttachment>) {
 		this.validateImageBatch(inputs)
 		const signal = this.admission.getStore()
-		const entries: StoredImageAttachment[] = []
+		const entries: Array<StoredImageAttachment> = []
 		let preparedBytes = 0
 		for (let offset = 0; offset < inputs.length; offset += preparationConcurrency) {
 			signal?.throwIfAborted()
@@ -219,7 +221,9 @@ export class DurableImages extends AttachmentStore {
 			)
 			signal?.throwIfAborted()
 			for (const result of prepared) {
-				if (result.status === "rejected") throw result.reason
+				if (result.status === "rejected") {
+					throw result.reason
+				}
 				preparedBytes += result.value.data.length
 				if (preparedBytes > this.imageLimits.maxMessageImageBytes) {
 					throw invalidImage("The prepared images exceed the DeepSeek input limit.")

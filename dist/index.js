@@ -1,5 +1,5 @@
-import { a as DeepSeekImageAdmissionError, i as forkSessionLog, n as openDeepSeekSession, o as SessionId, r as scopedDeepSeekStorage, t as DeepSeekBusy } from "./DeepSeek-CogFLZKU.js";
-import { a as decodeJsonObject } from "./WorkerdTransport-BnKt2ApS.js";
+import { a as DeepSeekImageAdmissionError, i as forkSessionLog, n as openDeepSeekSession, o as SessionId, r as scopedDeepSeekStorage, t as DeepSeekBusy } from "./DeepSeek-D6rUKADu.js";
+import { a as decodeJsonObject, o as isJsonObject } from "./WorkerdTransport-BnKt2ApS.js";
 import { isDurableObjectMemoryLimitReset } from "agents";
 import { LifecycleCapability } from "agents/lifecycle";
 // node_modules/@cfworker/json-schema/dist/esm/deep-compare-strict.js
@@ -883,12 +883,12 @@ var DeepSeekHarnessNotSupported = class extends Error {
 	name = "DeepSeekHarnessNotSupported";
 };
 // src/Harness.ts
+const isStandardConverter = (value) => typeof value === "object" && value !== null && "input" in value && typeof value.input === "function";
 const standardConverter = (schema) => {
 	const standard = schema["~standard"];
 	if (typeof standard !== "object" || standard === null || !("jsonSchema" in standard)) return;
 	const converter = standard.jsonSchema;
-	if (typeof converter !== "object" || converter === null || !("input" in converter)) return;
-	if (typeof converter.input !== "function") return;
+	if (!isStandardConverter(converter)) return;
 	if (!("version" in standard) || standard.version !== 1) throw new TypeError("Unsupported Standard JSON Schema version.");
 	return converter;
 };
@@ -901,6 +901,12 @@ const prepareTool = (tool) => {
 		parameters,
 		validator: new Validator(parameters, converter === void 0 ? void 0 : "7")
 	};
+};
+const isTranscriptMessage = (value) => isJsonObject(value) && typeof value.id === "string" && (value.role === "system" || value.role === "user" || value.role === "assistant") && Array.isArray(value.parts);
+const readMessage = (body) => {
+	const value = JSON.parse(body);
+	if (!isTranscriptMessage(value)) throw new TypeError("A stored DeepSeek harness message is not a transcript message.");
+	return value;
 };
 const rootPrefix = "deepseek-harness:";
 const directoryPrefix = "deepseek-harness-directory:";
@@ -1199,7 +1205,7 @@ var DeepSeekSessionRuntime = class {
 		this.#drive = drive;
 		this.#leases++;
 		let memoryReset = false;
-		const tracked = this.#advance(op, drive).catch(async (error) => {
+		const advanced = this.#advance(op, drive).catch(async (error) => {
 			if (isDurableObjectMemoryLimitReset(error)) {
 				memoryReset = true;
 				throw error;
@@ -1207,17 +1213,22 @@ var DeepSeekSessionRuntime = class {
 			const engineId = drive.engineId;
 			if (engineId !== void 0) await this.#engine?.then((engine) => engine.cancel(engineId)).catch(() => {});
 			if (drive.generation === this.#state().generation) this.#interrupt(op.id, engineId, drive.controller.signal.aborted ? "aborted" : "restarted");
-		}).finally(async () => {
-			this.#drive = void 0;
-			try {
-				if (!memoryReset) {
-					if (this.#next() !== void 0 || this.#admissions > 0) await this.#wake();
-					else await this.#lifecycle.jobs.cancel(this.#jobId);
-				}
-			} finally {
-				this.#releaseLease();
-			}
 		});
+		const tracked = (async () => {
+			try {
+				await advanced;
+			} finally {
+				this.#drive = void 0;
+				try {
+					if (!memoryReset) {
+						if (this.#next() !== void 0 || this.#admissions > 0) await this.#wake();
+						else await this.#lifecycle.jobs.cancel(this.#jobId);
+					}
+				} finally {
+					this.#releaseLease();
+				}
+			}
+		})();
 		this.#lifecycle.trackAlarmWork(tracked);
 		return { rescheduleAt: Date.now() + heartbeatMs };
 	}
@@ -1683,7 +1694,7 @@ var DeepSeekSessionRuntime = class {
 		forkSessionLog(nativeLog(this.#storage, this.id, parentGeneration), nativeLog(this.#storage, child, generation), unpublished);
 		let turn = [];
 		for (const { body } of this.#messageRows(parentGeneration)) {
-			const message = JSON.parse(body);
+			const message = readMessage(body);
 			if (message.role === "user") turn = [];
 			turn.push({
 				message,
@@ -1818,7 +1829,7 @@ var DeepSeekSessionRuntime = class {
 		]);
 		return {
 			state: {
-				messages: this.#messageRows(this.#state().generation).map(({ body }) => JSON.parse(body)),
+				messages: this.#messageRows(this.#state().generation).map(({ body }) => readMessage(body)),
 				pending: this.#pending().map(({ id, status }) => ({
 					operationId: id,
 					status

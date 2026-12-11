@@ -9,7 +9,7 @@ export type StreamChunk =
 	| {
 			type: "finish"
 			reason: FinishReason
-			replayState?: { response: unknown; blocks?: readonly unknown[] }
+			replayState?: { response: unknown; blocks?: ReadonlyArray<unknown> }
 	  }
 
 interface TokenUsage {

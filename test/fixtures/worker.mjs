@@ -38,8 +38,9 @@ export class Session extends DurableObject {
 				? images
 				: {
 						info: async (stream) => {
-							if (this.env.IMAGE_SERVICE_ERROR === true)
+							if (this.env.IMAGE_SERVICE_ERROR === true) {
 								throw new Error("Private image fixture diagnostic 9424.")
+							}
 							this.#imageStarted = true
 							await this.#releaseImage.promise
 							return images.info(stream)
@@ -99,12 +100,16 @@ export class Session extends DurableObject {
 			},
 			modelRequests: (_request, active) => () => ({
 				dispatch: async (send) => {
-					if (!active()) throw new Error("The test no longer owns the provider request.")
+					if (!active()) {
+						throw new Error("The test no longer owns the provider request.")
+					}
 					storage.kv.put("dispatches", (storage.kv.get("dispatches") ?? 0) + 1)
 					return send()
 				},
 				onChunk: async (chunk) => {
-					if (chunk.type === "usage") storage.kv.put("usage-seen", chunk.usage.outputTokens)
+					if (chunk.type === "usage") {
+						storage.kv.put("usage-seen", chunk.usage.outputTokens)
+					}
 				},
 				close: async () => {
 					storage.kv.put("stream-closed", true)
@@ -156,7 +161,9 @@ export class Session extends DurableObject {
 						await this.#releaseConfirm.promise
 					}
 					if (name === "review" && this.#holdReview) {
-						await new Promise((resolve) => setTimeout(resolve, 12_000))
+						await new Promise((resolve) => {
+							setTimeout(resolve, 12_000)
+						})
 					}
 					const completes = `completed:${name}`
 					storage.kv.put(completes, (storage.kv.get(completes) ?? 0) + 1)
@@ -171,7 +178,9 @@ export class Session extends DurableObject {
 		})
 		const runtime = await this.#runtime
 		const path = new URL(request.url).pathname
-		if (path === "/image-started") return Response.json(this.#imageStarted)
+		if (path === "/image-started") {
+			return Response.json(this.#imageStarted)
+		}
 		if (path === "/release-image") {
 			this.#releaseImage.resolve()
 			return Response.json(null)
@@ -180,7 +189,9 @@ export class Session extends DurableObject {
 			this.#releaseConfirm.resolve()
 			return Response.json(null)
 		}
-		if (path === "/alarm") return Response.json(await storage.getAlarm())
+		if (path === "/alarm") {
+			return Response.json(await storage.getAlarm())
+		}
 		if (path === "/image-count") {
 			return Response.json((await storage.list({ prefix: "dsh-image:" })).size)
 		}
@@ -208,7 +219,9 @@ export class Session extends DurableObject {
 				),
 			)
 		}
-		if (path === "/reconciled") return Response.json(storage.kv.get("reconciled:confirm") ?? 0)
+		if (path === "/reconciled") {
+			return Response.json(storage.kv.get("reconciled:confirm") ?? 0)
+		}
 		if (
 			path === "/crash" &&
 			request.method === "POST" &&
@@ -216,8 +229,12 @@ export class Session extends DurableObject {
 		) {
 			this.ctx.abort("Stop the isolated tool fixture.")
 		}
-		if (path === "/recovery-scanning") return Response.json(this.#recoveryScanning)
-		if (path === "/cancel-submitted") return Response.json(this.#cancelSubmitted)
+		if (path === "/recovery-scanning") {
+			return Response.json(this.#recoveryScanning)
+		}
+		if (path === "/cancel-submitted") {
+			return Response.json(this.#cancelSubmitted)
+		}
 		if (path === "/release-recovery") {
 			this.#releaseRecovery.resolve()
 			return Response.json(null)
@@ -242,14 +259,18 @@ export class Session extends DurableObject {
 			})
 		}
 		if (request.method === "POST") {
-			if (path === "/held-answer") this.#holdReview = true
+			if (path === "/held-answer") {
+				this.#holdReview = true
+			}
 			if (path === "/answer" || path === "/held-answer") {
 				storage.kv.put("confirmed", true)
 			}
 			try {
 				await runtime.submit(input, request.signal)
 			} catch (error) {
-				if (!(error instanceof DeepSeekImageAdmissionError)) throw error
+				if (!(error instanceof DeepSeekImageAdmissionError)) {
+					throw error
+				}
 				return Response.json(
 					{ code: error.code, message: error.message },
 					{

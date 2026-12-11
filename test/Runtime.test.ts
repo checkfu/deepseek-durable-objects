@@ -90,9 +90,9 @@ it("rejects a storage namespace when the engine would own the object's alarm", a
 		baseUrl: null,
 		tools: noTools,
 	}
-	await expect(Reflect.apply(openDeepSeekSession, undefined, [options])).rejects.toThrow(
-		"requires host-owned alarm recovery",
-	)
+	// A JavaScript host can pass a namespace without turning off the engine's alarm.
+	const untyped = options as unknown as Parameters<typeof openDeepSeekSession>[0]
+	await expect(openDeepSeekSession(untyped)).rejects.toThrow("requires host-owned alarm recovery")
 })
 
 it.each(["standalone", "legacy", "explicit"] as const)(
@@ -101,7 +101,7 @@ it.each(["standalone", "legacy", "explicit"] as const)(
 		let legacyDispatches = 0
 		let explicitDispatches = 0
 		const requests: Array<string> = []
-		const hostHeaders: Array<string | string[] | undefined> = []
+		const hostHeaders: Array<string | Array<string> | undefined> = []
 		const markHost =
 			(host: string): typeof fetch =>
 			(input, init) => {
@@ -336,7 +336,9 @@ it("resumes two parked tools without invoking a completed call again", async () 
 				list: async () =>
 					tools.map(({ name }) => ({ name, description: name, parameters: { type: "object" } })),
 				call: async (_request, { name }) => {
-					if (!allowed.has(name)) return { kind: "paused", action: { name } }
+					if (!allowed.has(name)) {
+						return { kind: "paused", action: { name } }
+					}
 					executions.push(name)
 					return { kind: "result", text: `${name} completed`, isError: false }
 				},
@@ -397,9 +399,13 @@ it("admits a concurrent resume only once while the saved tool runs", async () =>
 				{ name: "confirm", description: "Confirm.", parameters: { type: "object" } },
 			],
 			call: async () => {
-				if (!ready) return { kind: "paused", action: { name: "confirm" } }
+				if (!ready) {
+					return { kind: "paused", action: { name: "confirm" } }
+				}
 				calls++
-				if (calls > 1) invokedTwice.resolve("invoked twice")
+				if (calls > 1) {
+					invokedTwice.resolve("invoked twice")
+				}
 				started.resolve()
 				await release.promise
 				return { kind: "result", text: "Confirmed.", isError: false }
@@ -478,7 +484,9 @@ it.each(["before preparation", "during preparation"] as const)(
 		const storage = {
 			...memoryStorage(),
 			sync: async () => {
-				if (failSync) throw new Error("Lost the log owner before continuation.")
+				if (failSync) {
+					throw new Error("Lost the log owner before continuation.")
+				}
 			},
 		}
 		let allow = false
@@ -504,10 +512,15 @@ it.each(["before preparation", "during preparation"] as const)(
 						{ name: "confirm", description: "Confirm.", parameters: { type: "object" } },
 					],
 					call: async () => {
-						if (!allow) return { kind: "paused", action: { name: "confirm" } }
+						if (!allow) {
+							return { kind: "paused", action: { name: "confirm" } }
+						}
 						executions++
-						if (boundary === "before preparation") cutoff.abort()
-						else failSync = true
+						if (boundary === "before preparation") {
+							cutoff.abort()
+						} else {
+							failSync = true
+						}
 						return { kind: "result", text: "Confirmed.", isError: false }
 					},
 				},
@@ -563,7 +576,7 @@ it.each(["idle", "streaming", "resuming", "retrying cleanup"] as const)(
 		}
 		const held = Promise.withResolvers<void>()
 		const release = Promise.withResolvers<void>()
-		const requests: unknown[] = []
+		const requests: Array<unknown> = []
 		const first = { ...firstTurn, text: "A asks for confirmation." }
 		const next = { ...firstTurn, operationId: "next", text: "B asks a new question." }
 		const final = { ...firstTurn, operationId: "final", text: "C asks a final question." }
@@ -578,7 +591,9 @@ it.each(["idle", "streaming", "resuming", "retrying cleanup"] as const)(
 				fetchUpstream: async (_input, init) => {
 					const body = JSON.parse(String(init?.body))
 					requests.push(body)
-					if (requests.length === 1) return scriptedMessage(1, { tool: "confirm" })
+					if (requests.length === 1) {
+						return scriptedMessage(1, { tool: "confirm" })
+					}
 					if (stream && requests.length === 2) {
 						held.resolve()
 						await release.promise
@@ -587,8 +602,9 @@ it.each(["idle", "streaming", "resuming", "retrying cleanup"] as const)(
 					if (resume && requests.length === 2) {
 						return scriptedMessage(2, { tools: [{ id: "toolu_second", name: "confirm" }] })
 					}
-					if (resume && requests.length === 3)
+					if (resume && requests.length === 3) {
 						return scriptedMessage(3, { text: "B was answered." })
+					}
 					return scriptedMessage(requests.length, { text: "C was answered." })
 				},
 				tools: {

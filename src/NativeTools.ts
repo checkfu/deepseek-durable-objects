@@ -168,7 +168,9 @@ export const normalizePosixPath = (input: string, base: string): string => {
 	const raw = input.startsWith("/") ? input : `${base.replace(/\/+$/u, "")}/${input}`
 	const parts: Array<string> = []
 	for (const segment of raw.split("/")) {
-		if (segment === "" || segment === ".") continue
+		if (segment === "" || segment === ".") {
+			continue
+		}
 		if (segment === "..") {
 			parts.pop()
 			continue
@@ -179,7 +181,9 @@ export const normalizePosixPath = (input: string, base: string): string => {
 }
 
 const relativePosixPath = (root: string, target: string): string => {
-	if (target === root) return ""
+	if (target === root) {
+		return ""
+	}
 	const prefix = root === "/" ? "/" : `${root}/`
 	return target.startsWith(prefix) ? target.slice(prefix.length) : target
 }
@@ -223,7 +227,9 @@ const assertNotAborted = (signal: AbortSignal | undefined): void => {
 }
 
 const toFsError = (error: unknown, fallbackMessage: string): FsError => {
-	if (error instanceof FsError) return error
+	if (error instanceof FsError) {
+		return error
+	}
 	const message = error instanceof Error ? error.message : String(error)
 	if (/not found|enoent/iu.test(message)) {
 		return new FsError(message || fallbackMessage, "FS_NOT_FOUND", { cause: error })
@@ -285,14 +291,18 @@ class DurableFileSystem extends FileSystem {
 	override contains(parent: FsTarget, child: FsTarget): boolean {
 		const p = pathOf(parent)
 		const c = pathOf(child)
-		if (p === "/") return true
+		if (p === "/") {
+			return true
+		}
 		return c === p || c.startsWith(`${p}/`)
 	}
 
 	override async stat(target: FsTarget, signal?: AbortSignal): Promise<FsInfo | undefined> {
 		assertNotAborted(signal)
 		const info = await this.backend.stat(pathOf(target), signal)
-		if (info === undefined) return undefined
+		if (info === undefined) {
+			return undefined
+		}
 		return {
 			version: versionOf(info),
 			type: info.type === "symlink" ? "other" : info.type,
@@ -310,7 +320,9 @@ class DurableFileSystem extends FileSystem {
 		const canonical = normalizePosixPath(path, base)
 		const probe = this.backend.lstat ?? this.backend.stat
 		const info = await probe(canonical, signal)
-		if (info === undefined) return undefined
+		if (info === undefined) {
+			return undefined
+		}
 		return {
 			version: versionOf(info),
 			type: info.type,
@@ -409,7 +421,7 @@ class DurableFileSystem extends FileSystem {
 		return bytes.subarray(range.offset, Math.min(bytes.byteLength, range.offset + range.length))
 	}
 
-	override async listDir(target: FsTarget, signal?: AbortSignal): Promise<FsDirEntry[]> {
+	override async listDir(target: FsTarget, signal?: AbortSignal): Promise<Array<FsDirEntry>> {
 		assertNotAborted(signal)
 		const dirPath = pathOf(target)
 		const info = await this.backend.stat(dirPath, signal)
@@ -443,7 +455,9 @@ class DurableFileSystem extends FileSystem {
 	): Promise<string | null> {
 		try {
 			const bytes = await this.backend.readBytes(filePath, signal)
-			if (bytes.byteLength > MAX_DIFF_BASIS_BYTES) return null
+			if (bytes.byteLength > MAX_DIFF_BASIS_BYTES) {
+				return null
+			}
 			return normalizeToLf(decodeUtf8Text(bytes, displayPath))
 		} catch {
 			return null
@@ -561,7 +575,7 @@ class DurableFileSystem extends FileSystem {
 
 	override async patchText(
 		target: FsTarget,
-		hunks: readonly PatchHunk[],
+		hunks: ReadonlyArray<PatchHunk>,
 		expected?: { version: FsVersion },
 		signal?: AbortSignal,
 	): Promise<FsEditOutcome> {
@@ -640,7 +654,7 @@ class DurableFileSystem extends FileSystem {
 		source: FsTarget,
 		destination: FsTarget,
 		options: {
-			hunks?: readonly PatchHunk[]
+			hunks?: ReadonlyArray<PatchHunk>
 			expectedSource?: { version: FsVersion }
 			expectedDestination?: FsWriteIntent
 		},
@@ -794,7 +808,7 @@ class DurableShellExecutor extends ShellExecutor {
 		let stdoutText = ""
 		let stderrText = ""
 		let readCursor = 0
-		const mergedEnv: Record<string, string> = {
+		const mergedEnv = {
 			...spec.env,
 			...spec.dshEnv,
 		}
@@ -875,7 +889,9 @@ class DurableShellExecutor extends ShellExecutor {
 				stderr: makeOffsetReader(() => stderrText),
 			},
 			kill: () => {
-				if (status !== "running") return false
+				if (status !== "running") {
+					return false
+				}
 				controller.abort()
 				return true
 			},
@@ -890,7 +906,9 @@ const compileGlobPattern = (pattern: string): RegExp => {
 	let i = 0
 	while (i < normalized.length) {
 		const ch = normalized[i]
-		if (ch === undefined) break
+		if (ch === undefined) {
+			break
+		}
 		if (ch === "*") {
 			if (normalized[i + 1] === "*") {
 				if (normalized[i + 2] === "/") {
@@ -917,7 +935,7 @@ const compileGlobPattern = (pattern: string): RegExp => {
 				const parts = normalized
 					.slice(i + 1, close)
 					.split(",")
-					.map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
+					.map((part) => part.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`))
 				source += `(?:${parts.join("|")})`
 				i = close + 1
 				continue
@@ -931,7 +949,7 @@ const compileGlobPattern = (pattern: string): RegExp => {
 				continue
 			}
 		}
-		source += ch.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
+		source += ch.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`)
 		i += 1
 	}
 	source += "$"
@@ -939,7 +957,9 @@ const compileGlobPattern = (pattern: string): RegExp => {
 }
 
 const matchesGlob = (relPath: string, pattern: string, compiled: RegExp): boolean => {
-	if (compiled.test(relPath)) return true
+	if (compiled.test(relPath)) {
+		return true
+	}
 	if (!pattern.includes("/")) {
 		const base = relPath.slice(relPath.lastIndexOf("/") + 1)
 		return compiled.test(base)
@@ -995,7 +1015,9 @@ const walkFiles = async (
 	while (queue.length > 0) {
 		signal.throwIfAborted()
 		const current = queue.shift()
-		if (current === undefined) break
+		if (current === undefined) {
+			break
+		}
 		const entries = await ctx.fs.listDir(current, signal)
 		for (const entry of entries) {
 			visited += 1
@@ -1016,7 +1038,9 @@ const walkFiles = async (
 				})
 			}
 		}
-		if (truncated) break
+		if (truncated) {
+			break
+		}
 	}
 	files.sort((left, right) =>
 		left.relPath < right.relPath ? -1 : left.relPath > right.relPath ? 1 : 0,
@@ -1075,10 +1099,14 @@ const registerFsSearchTools = (
 				for (const file of files) {
 					if (matchesGlob(file.relPath, pattern, compiled)) {
 						matched.push(file.relPath)
-						if (matched.length >= MAX_GLOB_RESULTS) break
+						if (matched.length >= MAX_GLOB_RESULTS) {
+							break
+						}
 					}
 				}
-				if (matched.length === 0) return "No files matched."
+				if (matched.length === 0) {
+					return "No files matched."
+				}
 				const suffix =
 					matched.length >= MAX_GLOB_RESULTS || truncated
 						? `\n(truncated at ${matched.length} results)`
@@ -1134,6 +1162,7 @@ const registerFsSearchTools = (
 				} catch (error) {
 					throw new Error(
 						`Invalid regular expression "${input.pattern}": ${error instanceof Error ? error.message : String(error)}`,
+						{ cause: error },
 					)
 				}
 				const cwd =
@@ -1164,7 +1193,9 @@ const registerFsSearchTools = (
 					) {
 						continue
 					}
-					if (file.size !== undefined && file.size > MAX_GREP_FILE_BYTES) continue
+					if (file.size !== undefined && file.size > MAX_GREP_FILE_BYTES) {
+						continue
+					}
 					let content: string
 					try {
 						content = await ctx.fs.readText(file.target, execution.signal)
@@ -1190,9 +1221,13 @@ const registerFsSearchTools = (
 							}
 						}
 					}
-					if (capped) break
+					if (capped) {
+						break
+					}
 				}
-				if (matches.length === 0) return "No matches found."
+				if (matches.length === 0) {
+					return "No matches found."
+				}
 				return capped
 					? `${matches.join("\n")}\n(truncated at ${limit} matches)`
 					: matches.join("\n")
@@ -1205,9 +1240,9 @@ const normalizeSkillName = (raw: string): string => {
 	const cleaned = raw
 		.trim()
 		.toLowerCase()
-		.replace(/[^a-z0-9-]+/gu, "-")
-		.replace(/-+/gu, "-")
-		.replace(/^-|-$/gu, "")
+		.replaceAll(/[^a-z0-9-]+/gu, "-")
+		.replaceAll(/-+/gu, "-")
+		.replaceAll(/^-|-$/gu, "")
 	return isSkillName(cleaned) ? cleaned : "skill"
 }
 
@@ -1253,11 +1288,21 @@ const mountDeepSeekNativeTools = async (
 			edit: enableEdit,
 			applyPatch: enableApplyPatch,
 		})
-		if (enableRead) registered.add("read")
-		if (enableReadImage && options.hasAttachments) registered.add("read_image")
-		if (enableWrite) registered.add("write")
-		if (enableEdit) registered.add("edit")
-		if (enableApplyPatch) registered.add("apply_patch")
+		if (enableRead) {
+			registered.add("read")
+		}
+		if (enableReadImage && options.hasAttachments) {
+			registered.add("read_image")
+		}
+		if (enableWrite) {
+			registered.add("write")
+		}
+		if (enableEdit) {
+			registered.add("edit")
+		}
+		if (enableApplyPatch) {
+			registered.add("apply_patch")
+		}
 
 		registerFsSearchTools(host, { glob: enableGlob, grep: enableGrep }, registered)
 	}
@@ -1290,7 +1335,7 @@ const mountDeepSeekNativeTools = async (
 		await host.plugin(SkillRegistry)
 		host.skills.registerProvider(() => ({
 			name: "checkfu",
-			list: async ({ signal }): Promise<readonly SkillCandidate[]> => {
+			list: async ({ signal }): Promise<ReadonlyArray<SkillCandidate>> => {
 				const entries = await skillsBackend.list(signal)
 				return entries.map((entry) => {
 					const name = normalizeSkillName(entry.name)
@@ -1310,7 +1355,9 @@ const mountDeepSeekNativeTools = async (
 			get: async (candidate, { signal }): Promise<SkillDefinition | undefined> => {
 				const rawName = typeof candidate.locator === "string" ? candidate.locator : candidate.name
 				const entry = await skillsBackend.get(rawName, signal)
-				if (entry === undefined) return undefined
+				if (entry === undefined) {
+					return undefined
+				}
 				return {
 					name: candidate.name,
 					description: entry.description || candidate.description,
@@ -1389,16 +1436,31 @@ const mountDeepSeekNativeTools = async (
 			fetch: webBackend.fetch !== undefined,
 			search: webBackend.search !== undefined,
 		})
-		if (webBackend.fetch !== undefined) registered.add("web_fetch")
-		if (webBackend.search !== undefined) registered.add("web_search")
+		if (webBackend.fetch !== undefined) {
+			registered.add("web_fetch")
+		}
+		if (webBackend.search !== undefined) {
+			registered.add("web_search")
+		}
 	}
 
 	return { nativeToolNames: registered }
 }
 
+const isCordisContext = (value: unknown): value is Context =>
+	typeof value === "object" &&
+	value !== null &&
+	"plugin" in value &&
+	typeof value.plugin === "function"
+
 export const createDeepSeekNativeTools = (
 	config: DeepSeekNativeToolsConfig,
 ): DeepSeekNativeToolsPlugin => ({
-	mount: (host, options) => mountDeepSeekNativeTools(host as Context, config, options),
+	mount: (host, options) => {
+		if (!isCordisContext(host)) {
+			throw new TypeError("DeepSeek native tools mount only on a DeepSeek engine host.")
+		}
+		return mountDeepSeekNativeTools(host, config, options)
+	},
 	...(config.onNativeToolCall === undefined ? {} : { onNativeToolCall: config.onNativeToolCall }),
 })

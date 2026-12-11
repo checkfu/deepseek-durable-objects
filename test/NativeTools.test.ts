@@ -9,6 +9,7 @@ import {
 } from "@checkfu/deepseek-durable-objects/native-tools"
 import type { DeepSeekNativeFs } from "@checkfu/deepseek-durable-objects/native-tools"
 import { describe, expect, it } from "vitest"
+import type { JsonObject } from "../src/Json.ts"
 
 const createMemoryStorage = (): Omit<DeepSeekStorage, "setAlarm"> => {
 	const rows = new Map<string, unknown>()
@@ -42,10 +43,14 @@ const createMemoryFs = (initial: Record<string, string | Uint8Array>, root = "/w
 	}
 
 	const isDirectory = (path: string): boolean => {
-		if (path === "/" || path === root) return true
+		if (path === "/" || path === root) {
+			return true
+		}
 		const prefix = `${path}/`
 		for (const key of files.keys()) {
-			if (key.startsWith(prefix)) return true
+			if (key.startsWith(prefix)) {
+				return true
+			}
 		}
 		return false
 	}
@@ -66,7 +71,9 @@ const createMemoryFs = (initial: Record<string, string | Uint8Array>, root = "/w
 		readBytes: async (rawPath) => {
 			const path = normalizePosixPath(rawPath, root)
 			const data = files.get(path)
-			if (data === undefined) throw new Error(`ENOENT: ${path}`)
+			if (data === undefined) {
+				throw new Error(`ENOENT: ${path}`)
+			}
 			return data
 		},
 		writeBytes: async (rawPath, content) => {
@@ -76,7 +83,9 @@ const createMemoryFs = (initial: Record<string, string | Uint8Array>, root = "/w
 		},
 		deleteFile: async (rawPath) => {
 			const path = normalizePosixPath(rawPath, root)
-			if (!files.delete(path)) throw new Error(`ENOENT: ${path}`)
+			if (!files.delete(path)) {
+				throw new Error(`ENOENT: ${path}`)
+			}
 			versions.delete(path)
 		},
 		listDir: async (rawPath) => {
@@ -87,7 +96,9 @@ const createMemoryFs = (initial: Record<string, string | Uint8Array>, root = "/w
 				{ name: string; type: "file" | "directory"; size?: number; version?: string }
 			>()
 			for (const [key, data] of files.entries()) {
-				if (!key.startsWith(prefix)) continue
+				if (!key.startsWith(prefix)) {
+					continue
+				}
 				const rest = key.slice(prefix.length)
 				const slash = rest.indexOf("/")
 				if (slash === -1) {
@@ -117,9 +128,7 @@ const sseResponse = (events: ReadonlyArray<string>): Response =>
 		headers: { "content-type": "text/event-stream" },
 	})
 
-const toolCallTurn = (
-	calls: ReadonlyArray<{ id: string; name: string; input: Record<string, unknown> }>,
-) => {
+const toolCallTurn = (calls: ReadonlyArray<{ id: string; name: string; input: JsonObject }>) => {
 	const chunks: Array<string> = [
 		`event: message_start\ndata: ${JSON.stringify({
 			type: "message_start",

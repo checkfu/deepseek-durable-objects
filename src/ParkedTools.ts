@@ -46,25 +46,30 @@ export const interruptedModelCalls = (
 ): ReadonlyArray<SessionEvent<"tool/call">> => {
 	const end = events.at(-1)
 	const start = events.findLast((event) => event.type === "step/start")
-	if (end?.type !== "turn/end" || end.data.reason.kind !== "interrupted" || start === undefined)
+	if (end?.type !== "turn/end" || end.data.reason.kind !== "interrupted" || start === undefined) {
 		return []
+	}
 	const calls = new Map(
 		events.flatMap((event) =>
 			event.type === "tool/call" && event.seq > start.seq ? [[event.seq, event] as const] : [],
 		),
 	)
-	const pending: SessionEvent<"tool/call">[] = []
+	const pending: Array<SessionEvent<"tool/call">> = []
 	for (const event of events) {
-		if (event.type !== "tool/result" || event.data.error?.code !== TOOL_OUTCOME_UNKNOWN) continue
+		if (event.type !== "tool/result" || event.data.error?.code !== TOOL_OUTCOME_UNKNOWN) {
+			continue
+		}
 		const source = event.sourceEventSeqs
-		const call = source?.length === 1 ? calls.get(source[0]!) : undefined
+		const [only] = source ?? []
+		const call = source?.length === 1 && only !== undefined ? calls.get(only) : undefined
 		if (
 			call === undefined ||
 			call.data.callId !== event.data.message.toolCallId ||
 			call.data.turn !== event.data.turn ||
 			call.data.step !== event.data.step
-		)
+		) {
 			return []
+		}
 		pending.push(call)
 		calls.delete(call.seq)
 	}

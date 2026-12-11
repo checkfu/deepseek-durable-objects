@@ -1,6 +1,6 @@
 import { json } from "zod"
 
-export type Json = null | boolean | number | string | readonly Json[] | JsonObject
+export type Json = null | boolean | number | string | ReadonlyArray<Json> | JsonObject
 export type JsonObject = { readonly [key: string]: Json }
 
 const jsonValue = json()

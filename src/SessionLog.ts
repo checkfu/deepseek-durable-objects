@@ -24,7 +24,7 @@ type LogHead = {
 	readonly header: SessionHeader
 	readonly next: number
 	readonly inheritedEventCount?: SessionLogOffset
-	readonly forkOmissions?: readonly DeepSeekOperation[]
+	readonly forkOmissions?: ReadonlyArray<DeepSeekOperation>
 }
 type LogIdentity = { readonly storage: LogStorage; readonly id: SessionId }
 
@@ -37,10 +37,12 @@ const stat = (head: LogHead) => ({
 })
 
 const readEvents = (storage: LogStorage, id: SessionId, offset: number, end: number) => {
-	const events: SessionEvent[] = []
+	const events: Array<SessionEvent> = []
 	for (let index = offset; index < end; index++) {
 		const event = storage.kv.get<SessionEvent>(eventKey(id, index))
-		if (event === undefined) throw new Error("DeepSeek session log has a gap.")
+		if (event === undefined) {
+			throw new Error("DeepSeek session log has a gap.")
+		}
 		events.push(event)
 	}
 	return events
@@ -56,13 +58,17 @@ export const forkSessionLog = (
 	unpublishedOperationIds: ReadonlySet<string>,
 ) => {
 	const head = source.storage.kv.get<LogHead>(key(source.id))
-	if (head === undefined || head.next === 0) return
+	if (head === undefined || head.next === 0) {
+		return
+	}
 	if (target.storage.kv.get<LogHead>(key(target.id)) !== undefined) {
 		throw new SessionAlreadyExistsError(target.id)
 	}
 	const history = readEvents(source.storage, source.id, 0, head.next)
 	const last = history.at(-1)
-	if (last === undefined) return
+	if (last === undefined) {
+		return
+	}
 	const events = materializeAppendBatch(buildForkSeed(history, last.seq))
 	assertContiguous(target.id, events, 0)
 	const header = materializeCreateHeader({
@@ -74,9 +80,13 @@ export const forkSessionLog = (
 	const omissions = [...(head.forkOmissions ?? [])]
 	for (const id of unpublishedOperationIds) {
 		const operation = source.storage.kv.get<DeepSeekOperation>(operationKey(id))
-		if (operation !== undefined) omissions.push(operation)
+		if (operation !== undefined) {
+			omissions.push(operation)
+		}
 	}
-	for (const event of events) target.storage.kv.put(eventKey(target.id, event.seq), event)
+	for (const event of events) {
+		target.storage.kv.put(eventKey(target.id, event.seq), event)
+	}
 	target.storage.kv.put(key(target.id), {
 		header,
 		next: events.length,

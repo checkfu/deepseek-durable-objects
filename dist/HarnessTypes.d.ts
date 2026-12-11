@@ -8,7 +8,7 @@ export interface DeepSeekStandardToolSchema {
         readonly jsonSchema: {
             readonly input: (options: {
                 readonly target: "draft-07";
-            }) => Record<string, unknown>;
+            }) => object;
         };
     };
 }
@@ -52,7 +52,7 @@ export interface DeepSeekApproval {
 }
 export type DeepSeekOperationResult = OperationResult & {
     readonly usage?: Usage;
-    readonly approvals?: readonly DeepSeekApproval[];
+    readonly approvals?: ReadonlyArray<DeepSeekApproval>;
     readonly error?: DeepSeekFailure;
     readonly cause?: "aborted" | "restarted" | "cancelled";
     readonly text?: string;
@@ -60,7 +60,7 @@ export type DeepSeekOperationResult = OperationResult & {
 export interface DeepSeekHarnessSession extends HarnessSession {
     submit(input: string | HarnessInput | ToolAnswer, options?: SubmitOptions): Promise<Receipt>;
     wait(operationId: string, signal?: AbortSignal): Promise<DeepSeekOperationResult>;
-    pendingApprovals(): Promise<readonly DeepSeekApproval[]>;
+    pendingApprovals(): Promise<ReadonlyArray<DeepSeekApproval>>;
 }
 export declare class DeepSeekHarnessBusy extends Error {
     readonly name = "DeepSeekHarnessBusy";

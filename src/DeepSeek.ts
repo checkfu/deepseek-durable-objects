@@ -228,6 +228,12 @@ const resultOf = (
 	}
 }
 
+const imageToolFailure = (text: string, notice: string): ParkedToolResult => ({
+	kind: "result",
+	text: text === "" ? notice : `${text}\n${notice}`,
+	isError: true,
+})
+
 export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action extends object>(
 	options:
 		| DeepSeekSessionOptions<Request, Action>
@@ -330,7 +336,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 	const nativeCalls = new Map<string, { readonly name: string; readonly arguments: string }>()
 	const pendingNativeObservers = new Set<Promise<void>>()
 	host.on("session/event", (session, event) => {
-		if (current?.handle.agent.session !== session) return
+		if (current?.handle.agent.session !== session) {
+			return
+		}
 		if (event.type === "tool/call") {
 			current.toolSequences.set(event.data.callId, event.seq)
 			if (nativeToolNames.has(event.data.name)) {
@@ -344,7 +352,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		if (event.type === "tool/result" && options.nativeTools?.onNativeToolCall !== undefined) {
 			const callId = event.data.message.toolCallId
 			const call = nativeCalls.get(callId)
-			if (call === undefined) return
+			if (call === undefined) {
+				return
+			}
 			nativeCalls.delete(callId)
 			const output = event.data.message.content
 				.flatMap((block) => (block.type === "text" ? [block.text] : []))
@@ -420,7 +430,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 	const boundedImageRequest = <Call extends { readonly messages: ReadonlyArray<RequestMessage> }>(
 		call: Call,
 	): Call => {
-		if (images === undefined) return call
+		if (images === undefined) {
+			return call
+		}
 		let remove = requiredImageOffload(
 			call.messages,
 			{
@@ -432,12 +444,16 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			},
 			(block) => block.attachment.bytes,
 		)
-		if (remove === 0) return call
+		if (remove === 0) {
+			return call
+		}
 		// Bound the wire projection before loading JPEGs. Persist the original image references.
 		const messages = call.messages.map((message) => ({
 			...message,
 			content: message.content.map((block) => {
-				if (remove === 0 || block.type !== "image" || block.offloaded === true) return block
+				if (remove === 0 || block.type !== "image" || block.offloaded === true) {
+					return block
+				}
 				remove--
 				return { ...block, offloaded: true }
 			}),
@@ -546,16 +562,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			},
 		})
 	}
-	const imageToolFailure = (text: string, notice: string): ParkedToolResult => ({
-		kind: "result",
-		text: text === "" ? notice : `${text}\n${notice}`,
-		isError: true,
-	})
 	const prepareToolResult = async (
 		{ text, isError, images: input }: Extract<DeepSeekToolOutcome<Action>, { kind: "result" }>,
 		signal: AbortSignal,
 	): Promise<ParkedToolResult> => {
-		if (input === undefined || input.length === 0) return { kind: "result", text, isError }
+		if (input === undefined || input.length === 0) {
+			return { kind: "result", text, isError }
+		}
 		if (images === undefined) {
 			return imageToolFailure(
 				text,
@@ -566,7 +579,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			return { kind: "result", text, isError, imageBlocks: await images.admit(input, signal) }
 		} catch (error) {
 			signal.throwIfAborted()
-			if (!(error instanceof DeepSeekImageAdmissionError)) throw error
+			if (!(error instanceof DeepSeekImageAdmissionError)) {
+				throw error
+			}
 			return imageToolFailure(text, error.message)
 		}
 	}
@@ -581,7 +596,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		}
 		registrations = []
 		for (const tool of tools) {
-			if (nativeToolNames.has(tool.name)) continue
+			if (nativeToolNames.has(tool.name)) {
+				continue
+			}
 			registrations.push(
 				context.tools.register({
 					name: tool.name,
@@ -629,7 +646,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 							outcome,
 							execution.signal,
 						)
-						if (imageBlocks !== undefined) completedToolImages.set(execution, imageBlocks)
+						if (imageBlocks !== undefined) {
+							completedToolImages.set(execution, imageBlocks)
+						}
 						if (isError) {
 							throw new Error(text || "Workspace tool failed.")
 						}
@@ -704,14 +723,20 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 	}
 	const parkedOperations = () => storage.list<ParkedTools<Action>>({ prefix: parkedPrefix })
 	const repairCancelled = async (handle: AgentHandle, signal: AbortSignal) => {
-		if (!cancellationPending) return
+		if (!cancellationPending) {
+			return
+		}
 		try {
 			while (cancellationPending) {
 				cancellationPending = false
 				for (const [storedKey, parked] of await parkedOperations()) {
-					if (parked.tools.length === 0) continue
+					if (parked.tools.length === 0) {
+						continue
+					}
 					const operation = readOperation(storedKey.slice(parkedPrefix.length))
-					if (operation === undefined || !wasCancelled(operation)) continue
+					if (operation === undefined || !wasCancelled(operation)) {
+						continue
+					}
 					const offset = operationStart(operation)
 					const history = await readLog(offset, signal)
 					// Appending replacement results would put them after unrelated turns if
@@ -731,8 +756,12 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		}
 	}
 	const repairWhenIdle = (signal: AbortSignal) => {
-		if (maintenance !== undefined) return maintenance
-		if (!cancellationPending || submitting !== undefined || current !== undefined) return
+		if (maintenance !== undefined) {
+			return maintenance
+		}
+		if (!cancellationPending || submitting !== undefined || current !== undefined) {
+			return
+		}
 		maintenance = Promise.resolve().then(async () => {
 			try {
 				await repairCancelled(await getAgent(), signal)
@@ -809,7 +838,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 	) => {
 		const active = () => current?.request === request
 		const openRequestObserver = options.modelRequests?.(request, active)
-		if (beforeDispatch !== undefined && !beforeDispatch()) return
+		if (beforeDispatch !== undefined && !beforeDispatch()) {
+			return
+		}
 		current = {
 			request,
 			handle,
@@ -832,14 +863,19 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		signal: AbortSignal,
 	) => {
 		const events = await readLog(parked.start, signal)
-		if (wasCancelled(readOperation(request.operationId))) return
+		if (wasCancelled(readOperation(request.operationId))) {
+			return
+		}
 		const modelCalls = parkedModelCalls(events, parked)
 		const results = await Promise.allSettled(
 			parked.tools.map(async (tool, index) => {
-				if (tool.outcome !== undefined) return tool.outcome
+				if (tool.outcome !== undefined) {
+					return tool.outcome
+				}
 				const modelCall = modelCalls[index]
-				if (modelCall === undefined)
+				if (modelCall === undefined) {
 					throw new Error("A parked DeepSeek tool has no native call event.")
+				}
 				const save = (
 					outcome: ParkedToolResult | { readonly kind: "paused"; readonly action: Action },
 				) => {
@@ -865,9 +901,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 				const returned = await options.tools.call(request, tool.call, signal, {
 					sequence: modelCall.seq,
 				})
-				if (returned.kind === "paused") return save(returned)
+				if (returned.kind === "paused") {
+					return save(returned)
+				}
 				const { kind, text, isError, images: input } = returned
-				if (input === undefined || input.length === 0) return save({ kind, text, isError })
+				if (input === undefined || input.length === 0) {
+					return save({ kind, text, isError })
+				}
 				// The host tool already returned. Claim its result before asynchronous image
 				// preparation so a restart never repeats the host callback.
 				save(
@@ -882,11 +922,15 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			}),
 		)
 		const outcomes = results.map((result) => {
-			if (result.status === "rejected") throw result.reason
+			if (result.status === "rejected") {
+				throw result.reason
+			}
 			return result.value
 		})
 		signal.throwIfAborted()
-		if (wasCancelled(readOperation(request.operationId))) return
+		if (wasCancelled(readOperation(request.operationId))) {
+			return
+		}
 		if (outcomes.some((outcome) => outcome.kind === "paused")) {
 			return
 		}
@@ -919,9 +963,13 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			applyToolResult(handle.agent.session, events, modelCall, outcome)
 		}
 		await finish(handle)
-		if (cancellationPending) await repairCancelled(handle, signal)
+		if (cancellationPending) {
+			await repairCancelled(handle, signal)
+		}
 		signal.throwIfAborted()
-		if (wasCancelled(readOperation(request.operationId))) return
+		if (wasCancelled(readOperation(request.operationId))) {
+			return
+		}
 		// The next native request can start only after all tool results are durable.
 		storage.transactionSync(() => {
 			storage.kv.put(operationKey(request.operationId), {
@@ -944,8 +992,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 	}
 	const cancelOperation = (operationId: string) => {
 		const operation = readOperation(operationId)
-		if (operation === undefined || typeof operation === "number" || wasCancelled(operation))
+		if (operation === undefined || typeof operation === "number" || wasCancelled(operation)) {
 			return false
+		}
 		storage.kv.put(operationKey(operationId), { ...operation, cancelledSession: options.sessionId })
 		cancellationPending = true
 		return true
@@ -960,13 +1009,17 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		if (submission?.recoveryAdmission !== undefined && !stopping) {
 			const recovery = submission.recoveryAdmission
 			recovery.controller.abort()
-			if (recovery.eligible) return cancelOperation(operationId) || parked
+			if (recovery.eligible) {
+				return cancelOperation(operationId) || parked
+			}
 			await submission.completion
 			return wasCancelled(readOperation(operationId)) || parked
 		}
 		const admission = submission?.imageAdmission
 		if (admission !== undefined && !stopping && !admission.controller.signal.aborted) {
-			if (admission.initial) storage.kv.put(preparationCancellation(operationId), true)
+			if (admission.initial) {
+				storage.kv.put(preparationCancellation(operationId), true)
+			}
 			admission.controller.abort()
 			return true
 		}
@@ -976,9 +1029,8 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			cancelParked(operationId)
 		}
 		if (stopping || parked) {
-			await repairWhenIdle(new AbortController().signal)?.catch(() => {
-				console.warn("DeepSeek will retry cancelled history cleanup when the session is used.")
-			})
+			// A failed cleanup is retried the next time the session is used.
+			await repairWhenIdle(new AbortController().signal)?.catch(() => undefined)
 		}
 		return stopping || parked
 	}
@@ -990,7 +1042,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		signal: AbortSignal,
 	) => {
 		const recover = options.tools.recover
-		if (recover === undefined) return undefined
+		if (recover === undefined) {
+			return undefined
+		}
 		const segment = latestSegment(operation)
 		const offset = operationStart(operation)
 		const history = await readLog(offset, callerSignal)
@@ -1004,21 +1058,27 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			return undefined
 		}
 		const calls = interruptedModelCalls(events)
-		if (calls.length === 0) return undefined
+		if (calls.length === 0) {
+			return undefined
+		}
 		recovery.eligible = true
 		if (recovery.controller.signal.aborted) {
 			cancelOperation(request.operationId)
 			return undefined
 		}
 		signal.throwIfAborted()
-		const tools: ParkedTools<Action>["tools"][number][] = []
+		const tools: Array<ParkedTools<Action>["tools"][number]> = []
 		for (const { data, seq } of calls) {
 			const input = data.arguments === "" ? {} : parseJsonObject(data.arguments)
-			if (input === undefined) return undefined
+			if (input === undefined) {
+				return undefined
+			}
 			const call = { id: data.callId, name: data.name, arguments: input }
 			const result = await recover(request, call, signal, { sequence: seq })
 			signal.throwIfAborted()
-			if (result === undefined) return undefined
+			if (result === undefined) {
+				return undefined
+			}
 			tools.push({
 				call,
 				sequence: seq,
@@ -1030,8 +1090,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 		if (
 			wasPreparationCancelled(request.operationId) ||
 			wasCancelled(readOperation(request.operationId))
-		)
+		) {
 			return undefined
+		}
 		const parked: ParkedTools<Action> = { start: operationStart(segment), tools }
 		storage.kv.put(parkedKey(request.operationId), parked)
 		return parked
@@ -1052,7 +1113,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 				return
 			}
 			const activeOperationId = current?.request.operationId ?? submitting?.operationId
-			if (activeOperationId === request.operationId) return
+			if (activeOperationId === request.operationId) {
+				return
+			}
 			if (activeOperationId !== undefined) {
 				throw new Error("The DeepSeek agent is not available for submission.")
 			}
@@ -1072,7 +1135,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			const openingSignal = recovery === undefined ? signal : callerSignal
 			const completion = Promise.resolve()
 				.then(async () => {
-					if (maintenance !== undefined) await maintenance
+					if (maintenance !== undefined) {
+						await maintenance
+					}
 					openingSignal.throwIfAborted()
 					// Schedule recovery before publishing the start cursor or entering model code.
 					if (!preparingInputImages && options.recoveryAlarm !== false) {
@@ -1090,10 +1155,14 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 						(preparingRecovery && recovery !== undefined
 							? await stageInterruptedTools(request, operation, recovery, callerSignal, signal)
 							: undefined)
-					if (operation !== undefined && ready === undefined) return
+					if (operation !== undefined && ready === undefined) {
+						return
+					}
 					const tools = await options.tools.list(request, signal)
 					signal.throwIfAborted()
-					if (wasCancelled(readOperation(request.operationId))) return
+					if (wasCancelled(readOperation(request.operationId))) {
+						return
+					}
 					registerTools(handle.agent.ctx, tools)
 					if (operation !== undefined) {
 						if (typeof operation !== "number" && ready !== undefined) {
@@ -1126,7 +1195,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 					signal.throwIfAborted()
 					omitUnpublishedTurns(handle.agent.session, history, offset, unpublished)
 					await seedPublishedHistory(handle, signal)
-					if (cancellationPending) await repairCancelled(handle, signal)
+					if (cancellationPending) {
+						await repairCancelled(handle, signal)
+					}
 					if (preparingInputImages && options.recoveryAlarm !== false) {
 						await options.storage.setAlarm(Date.now() + 5000)
 					}
@@ -1139,7 +1210,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 					})
 				})
 				.catch((error: unknown) => {
-					if (!admission?.signal.aborted) throw error
+					if (!admission?.signal.aborted) {
+						throw error
+					}
 				})
 			const submission: Submission = {
 				operationId: request.operationId,
@@ -1205,8 +1278,9 @@ export const openDeepSeekSession = async <Request extends DeepSeekTurn, Action e
 			const latest = segmentEvents(events, offset, segment)
 			const all = operationEvents(events, offset, settled)
 			const priorParts = assistantParts(all.slice(0, all.length - latest.length))
-			if (parked === undefined)
+			if (parked === undefined) {
 				return resultOf(latest, priorParts, options.includeReasoning === true)
+			}
 			const calls = parked.tools.flatMap(({ action }) => (action === null ? [] : [action]))
 			const usage = usageOf(assistantParts(latest))
 			return { kind: "paused", calls, usage, totalUsage: addUsage(usageOf(priorParts), usage) }

@@ -5,6 +5,7 @@ import { convertV4MiniflareOptions, Miniflare } from "miniflare"
 import { expect, it } from "vitest"
 import { bundleWorkerdFixture } from "./helpers/BundleWorkerd.ts"
 import { scriptedMessage } from "./helpers/ScriptedMessages.ts"
+import type { Json } from "../src/Json.ts"
 
 const writeEngineWorker = bundleWorkerdFixture(new URL("./fixtures/worker.mjs", import.meta.url))
 
@@ -36,18 +37,27 @@ const twoTools = {
 	],
 	refusal: undefined,
 }
+type SentPart = {
+	readonly type?: string
+	readonly source?: { readonly data: string }
+	readonly content: ReadonlyArray<SentPart>
+}
+const sentParts = (request: string): ReadonlyArray<SentPart> => {
+	const sent: { messages: Array<{ content: Array<SentPart> }> } = JSON.parse(request)
+	return sent.messages.flatMap(({ content }) => content)
+}
 const toolResultFrom = (request: string) =>
-	JSON.parse(request)
-		.messages.flatMap(({ content }: { content: unknown[] }) => content)
-		.find((part: { type?: string }) => part.type === "tool_result")
+	sentParts(request).find((part) => part.type === "tool_result")
 const toolResultImages = (request: string) =>
 	toolResultFrom(request)
-		?.content.filter((part: { type?: string }) => part.type === "image")
-		.map((part: { source: unknown }) => part.source)
+		?.content.filter((part) => part.type === "image")
+		.map((part) => part.source)
 const expectToolImage = (request: string) => {
 	const images = toolResultImages(request)
 	expect(images).toEqual([{ type: "base64", media_type: "image/jpeg", data: expect.any(String) }])
-	expect(Buffer.from(images[0].data, "base64").subarray(0, 3)).toEqual(Buffer.from([255, 216, 255]))
+	expect(Buffer.from(images?.[0]?.data ?? "", "base64").subarray(0, 3)).toEqual(
+		Buffer.from([255, 216, 255]),
+	)
 	expect(toolResultFrom(request)).toHaveProperty("tool_use_id", "toolu_confirmation")
 	return images
 }
@@ -282,8 +292,9 @@ it.each([
 								authorization: request.headers.get("authorization"),
 							})
 							requests.push(await request.text())
-							if (requests.length === 2 && heldContinuation !== undefined)
+							if (requests.length === 2 && heldContinuation !== undefined) {
 								await heldContinuation.promise
+							}
 							if ("image" in scenario || "resultImage" in scenario) {
 								expect(request.headers.get("anthropic-beta") ?? "").not.toContain("files-api")
 							}
@@ -369,7 +380,7 @@ it.each([
 				})
 				expect(requests).toHaveLength(1)
 				const recovering = worker.dispatchFetch("http://example.test/", { method: "POST" })
-				let finished: unknown
+				let finished: Json
 				if ("cancelDuringRecovery" in scenario) {
 					const readFixtureState = (path: string) =>
 						worker!.dispatchFetch("http://example.test/" + path).then((response) => response.json())
@@ -387,7 +398,7 @@ it.each([
 				} else if (heldContinuation === undefined) {
 					const recovered = await recovering
 					expect(recovered.status, await recovered.clone().text()).toBe(200)
-					finished = await recovered.json()
+					finished = (await recovered.json()) as Json
 					expect(finished).toMatchObject({ kind: "finished", text: "Continuation received." })
 				} else {
 					const status = recovering
@@ -444,7 +455,9 @@ it.each([
 						},
 					})
 					if (parallelTools.length === 1) {
-						await new Promise((resolve) => setTimeout(resolve, 300))
+						await new Promise((resolve) => {
+							setTimeout(resolve, 300)
+						})
 						expect(await stats()).toMatchObject({ review: { started: 0, completed: 0 } })
 					}
 					expect(requests).toHaveLength(1)
@@ -452,15 +465,15 @@ it.each([
 					await worker.dispatchFetch("http://example.test/release-confirm", { method: "POST" })
 				}
 				const settled = await running
-				if ("error" in settled) throw settled.error
+				if ("error" in settled) {
+					throw settled.error
+				}
 				const { response } = settled
 				expect(response.status, await response.clone().text()).toBe(200)
 				const finished = await response.json()
 				expect(finished).toMatchObject({ kind: "finished", text: "Continuation received." })
 				expect(requests).toHaveLength(2)
-				const results = JSON.parse(requests[1]!)
-					.messages.flatMap(({ content }: { content: unknown[] }) => content)
-					.filter(({ type }: { type: string }) => type === "tool_result")
+				const results = sentParts(requests[1]!).filter(({ type }) => type === "tool_result")
 				expect(results).toMatchObject([
 					{
 						tool_use_id: "toolu_confirm",
@@ -678,12 +691,10 @@ it.each([
 			}
 			if ("image" in scenario) {
 				const imageFrom = (request: string) =>
-					JSON.parse(request)
-						.messages.flatMap(({ content }: { content: Array<unknown> }) => content)
-						.find((part: { type?: string }) => part.type === "image")?.source
+					sentParts(request).find((part) => part.type === "image")?.source
 				const firstImage = imageFrom(requests[0]!)
 				expect(firstImage).toMatchObject({ type: "base64", media_type: "image/jpeg" })
-				expect(Buffer.from(firstImage.data, "base64").subarray(0, 3)).toEqual(
+				expect(Buffer.from(firstImage?.data ?? "", "base64").subarray(0, 3)).toEqual(
 					Buffer.from([255, 216, 255]),
 				)
 				expect(imageFrom(requests[1]!)).toEqual(firstImage)
@@ -727,7 +738,9 @@ it.each([
 				const next = await worker.dispatchFetch("http://example.test/followup", { method: "POST" })
 				const nextOutcome = await next.json()
 				expect(nextOutcome).toMatchObject({ kind: "finished", text: "Continuation received." })
-				if (includeReasoning) expect(nextOutcome).not.toHaveProperty("reasoningText")
+				if (includeReasoning) {
+					expect(nextOutcome).not.toHaveProperty("reasoningText")
+				}
 				expect(requests).toHaveLength(3)
 			}
 			if (turnEffort !== undefined) {
@@ -755,7 +768,7 @@ it.each([
 it("isolates reused operation IDs, parked calls, and seeded history in one SQLite object", async () => {
 	const output = await mkdtemp(join(tmpdir(), "deepseek-operation-scope-"))
 	const script = join(output, "worker.mjs")
-	const providerBodies: string[] = []
+	const providerBodies: Array<string> = []
 	let worker: Miniflare | undefined
 	const switchTo = async (scope?: { namespace: string; sessionId: string; marker: string }) => {
 		await worker?.dispose()
@@ -794,7 +807,7 @@ it("isolates reused operation IDs, parked calls, and seeded history in one SQLit
 		expect(reply.status).toBe(200)
 		return reply.json()
 	}
-	const sharedNamespace = 'one:"two\\three'
+	const sharedNamespace = String.raw`one:"two\three`
 	const alpha = { namespace: sharedNamespace, sessionId: "shared", marker: "alpha context" }
 	const beta = { namespace: "two", sessionId: "shared", marker: "beta context" }
 	const gamma = { namespace: sharedNamespace, sessionId: "other", marker: "gamma context" }
